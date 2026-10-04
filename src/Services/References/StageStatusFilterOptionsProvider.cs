@@ -1,6 +1,6 @@
 using CbsContractsDesktopClient.Models.References;
 using CbsContractsDesktopClient.Shared.Data;
-using CbsContractsDesktopClient.Shared.Dialogs;
+using CbsContractsDesktopClient.ViewModels.Workflow;
 
 namespace CbsContractsDesktopClient.Services.References
 {
@@ -24,7 +24,7 @@ namespace CbsContractsDesktopClient.Services.References
                 }
             };
 
-            foreach (var statusId in StageContractStatusDialogControls.StageStatusIds.Order())
+            foreach (var statusId in WorkflowStatusIds.StageStatusIds.Order())
             {
                 if (optionsById.TryGetValue(statusId, out var option))
                 {

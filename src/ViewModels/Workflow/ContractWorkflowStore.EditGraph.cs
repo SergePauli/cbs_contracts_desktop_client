@@ -74,6 +74,28 @@ namespace CbsContractsDesktopClient.ViewModels.Workflow
             ContractRevisionEditStates = revisions.OrderBy(static revision => revision.Priority).ToList();
         }
 
+        public int ApplyContractStatusToStages(StatusEditState status)
+        {
+            if (status.Id is not (WorkflowStatusIds.Annulled or WorkflowStatusIds.Frozen))
+            {
+                return 0;
+            }
+
+            var changedCount = 0;
+            foreach (var stage in ContractStageEditStates)
+            {
+                if (stage.IsDestroyed || stage.Status.Id == WorkflowStatusIds.Closed || stage.Status.Id == status.Id)
+                {
+                    continue;
+                }
+
+                stage.Status = status;
+                changedCount++;
+            }
+
+            return changedCount;
+        }
+
         public void SetContractResponsibles(IReadOnlyList<ContractResponsibleEditState> contractResponsibles)
         {
             var contract = SelectedContractEditState

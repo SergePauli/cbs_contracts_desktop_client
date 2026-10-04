@@ -278,7 +278,6 @@ namespace CbsContractsDesktopClient.Views.Shell
                     taskKindOptions,
                     taskKindItems,
                     allStatusOptions,
-                    allStatusOptions,
                     _contragentLookupService.LoadOptionsAsync,
                     _contractWorkflowFactory.LoadContragentCardRowAsync,
                     openRevisionsTabOnLoad: true)

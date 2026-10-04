@@ -21,6 +21,7 @@
                 <ColumnDefinition Width="112" />
                 <ColumnDefinition Width="Auto" />
                 <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="Auto" />
             </Grid.ColumnDefinitions>
             <TextBlock VerticalAlignment="Center" Text="Период отчета" />
             <CalendarDatePicker
@@ -48,6 +49,14 @@
                 Width="16"
                 Height="16"
                 Visibility="Collapsed" />
+            <StackPanel x:Name="ExportPanel" Grid.Column="6" Orientation="Horizontal" Spacing="4"
+                Visibility="Collapsed">
+                <Button x:Name="ExportButton" Height="28" Padding="8,2" Content="Excel"
+                    ToolTipService.ToolTip="Экспорт всех разделов отчёта" Click="Export_Click" />
+                <TextBlock x:Name="ExportProgressText" VerticalAlignment="Center" FontSize="11" />
+                <Button x:Name="CancelExportButton" Height="28" Padding="8,2" Content="Отмена"
+                    Visibility="Collapsed" Click="CancelExport_Click" />
+            </StackPanel>
         </Grid>
 
         <InfoBar

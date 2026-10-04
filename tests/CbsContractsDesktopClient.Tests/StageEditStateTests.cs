@@ -99,21 +99,65 @@ public sealed class StageEditStateTests
         Assert.Empty(stage.Comment);
     }
 
-    [Fact]
-    public void ApplyStatusAfterContractSigned_ChangesDraftStatusToSigned()
+    public static IEnumerable<object?[]> StageStatusTransitions()
+    {
+        foreach (var statusId in WorkflowStatusIds.StageStatusIds.Select(id => (long?)id).Prepend(null))
+        foreach (var deadlineKind in new[]
+        {
+            StageDeadlineBusinessRules.DeadlineWorkingDays,
+            StageDeadlineBusinessRules.DeadlineCalendarDays,
+            StageDeadlineBusinessRules.DeadlineCalendarPlan,
+            StageDeadlineBusinessRules.DeadlineCalendarPrepayment,
+            StageDeadlineBusinessRules.DeadlineWorkingPrepayment
+        })
+        {
+            yield return [statusId, deadlineKind];
+        }
+    }
+
+    [Theory]
+    [MemberData(nameof(StageStatusTransitions))]
+    public void ApplyStatusAfterContractSigned_ReturnsOnlyAllowedStageStatus(long? statusId, string deadlineKind)
     {
         var stage = StageEditState.FromRow(CreateStageRow(
-            ("id", 104L),
-            ("status_id", WorkflowStatusIds.Draft),
-            ("status.name", "В проекте"),
-            ("deadline_kind", StageDeadlineBusinessRules.DeadlineWorkingDays)));
+            ("id", 106L), ("status_id", statusId), ("deadline_kind", deadlineKind)));
+        var shouldChange = statusId is null
+            && deadlineKind is not (StageDeadlineBusinessRules.DeadlineCalendarPrepayment
+                or StageDeadlineBusinessRules.DeadlineWorkingPrepayment);
 
         var changed = stage.ApplyStatusAfterContractSigned();
 
-        Assert.True(changed);
-        Assert.Equal(WorkflowStatusIds.Signed, stage.Status.Id);
-        Assert.Equal("Подписан", stage.Status.Name);
-        Assert.Empty(stage.Comment);
+        Assert.Equal(shouldChange, changed);
+        Assert.Equal(shouldChange ? WorkflowStatusIds.InProgress : statusId, stage.Status.Id);
+        if (stage.Status.Id is long resultId)
+        {
+            Assert.Contains(resultId, WorkflowStatusIds.StageStatusIds);
+        }
+    }
+
+    [Theory]
+    [MemberData(nameof(StageStatusTransitions))]
+    public void ApplyInProgressAfterPayment_ReturnsOnlyAllowedStageStatus(long? statusId, string deadlineKind)
+    {
+        foreach (var paymentAt in new DateTimeOffset?[] { null, new(2026, 10, 2, 0, 0, 0, TimeSpan.Zero) })
+        foreach (var prepaymentAt in new DateTimeOffset?[] { null, new(2026, 10, 1, 0, 0, 0, TimeSpan.Zero) })
+        {
+            var stage = StageEditState.FromRow(CreateStageRow(
+                ("id", 107L), ("status_id", statusId), ("deadline_kind", deadlineKind)));
+            var shouldChange = statusId is null
+                && deadlineKind is (StageDeadlineBusinessRules.DeadlineCalendarPrepayment
+                    or StageDeadlineBusinessRules.DeadlineWorkingPrepayment)
+                && (paymentAt ?? prepaymentAt) is not null;
+
+            var changed = stage.ApplyInProgressAfterPayment(paymentAt, prepaymentAt);
+
+            Assert.Equal(shouldChange, changed);
+            Assert.Equal(shouldChange ? WorkflowStatusIds.InProgress : statusId, stage.Status.Id);
+            if (stage.Status.Id is long resultId)
+            {
+                Assert.Contains(resultId, WorkflowStatusIds.StageStatusIds);
+            }
+        }
     }
 
     [Fact]

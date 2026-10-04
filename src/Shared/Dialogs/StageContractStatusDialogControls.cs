@@ -1,6 +1,5 @@
 using CbsContractsDesktopClient.Models.Table;
 using CbsContractsDesktopClient.Shared.Data;
-using CbsContractsDesktopClient.ViewModels.Workflow;
 using Pauli.WinUiKit.Controls;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
@@ -11,23 +10,6 @@ namespace CbsContractsDesktopClient.Shared.Dialogs;
 
 public static class StageContractStatusDialogControls
 {
-    public static readonly IReadOnlySet<long> StageStatusIds = new HashSet<long>
-    {
-        WorkflowStatusIds.Draft,
-        WorkflowStatusIds.Signed,
-        WorkflowStatusIds.InProgress,
-        WorkflowStatusIds.Done,
-        WorkflowStatusIds.Closed,
-        WorkflowStatusIds.Annulled,
-        WorkflowStatusIds.Frozen
-    };
-
-    public static IReadOnlyList<EnumSelectOption> BuildStageStatusOptions(
-        IReadOnlyList<CbsTableFilterOptionDefinition> options)
-    {
-        return BuildStatusOptions(options, StageStatusIds);
-    }
-
     public static IReadOnlyList<EnumSelectOption> BuildStatusOptions(
         IReadOnlyList<CbsTableFilterOptionDefinition> options,
         bool includeEmpty,

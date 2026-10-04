@@ -465,7 +465,8 @@ public sealed class ContentHostViewTests
         Assert.Contains("_stageStatusFilterOptionsProvider.LoadAsync()", stageHost);
         Assert.Contains("LoadStageTaskKindOptionsAsync", stageHost);
         Assert.Contains("FormatTaskKindOptionLabel", stageHost);
-        Assert.Contains("OptionsRegistry.Get(\"StageStatus\")", stageHost);
+        Assert.DoesNotContain("OptionsRegistry.Get(\"StageStatus\")", stageHost);
+        Assert.Contains("GetAllStatusOptionsAsync(_referenceLookupCacheService)", stageHost);
         Assert.DoesNotContain("NormalizeStageStatusOptions", tablePageStore);
         Assert.DoesNotContain("\"StageStatus\"", tablePageStore);
         Assert.DoesNotContain("\"OrderStatus\"", tablePageStore);

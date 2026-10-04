@@ -8,6 +8,81 @@ namespace CbsContractsDesktopClient.Tests;
 
 public sealed class ContractWorkflowStoreTests
 {
+    [Theory]
+    [InlineData(WorkflowStatusIds.Annulled, "Аннулирован")]
+    [InlineData(WorkflowStatusIds.Frozen, "Заморожен")]
+    public void ApplyContractStatusToStages_UpdatesNonClosedStagesAndPreservesDeletedStages(long statusId, string statusName)
+    {
+        var store = new ContractWorkflowStore();
+        var stages = WorkflowStatusIds.StageStatusIds.Select(id => (long?)id).Prepend(null)
+            .Select((id, index) => StageEditState.FromRow(CreateRow(
+                ("id", (long)index + 1), ("status_id", id), ("status.name", $"Stage status {id}"))))
+            .ToList();
+        var deleted = StageEditState.FromRow(CreateRow(
+            ("id", 100L), ("status_id", WorkflowStatusIds.InProgress), ("status.name", "В работе")));
+        deleted.IsDestroyed = true;
+        store.SetContractStageEditStates(stages.Append(deleted));
+        var closed = stages.Single(stage => stage.Status.Id == WorkflowStatusIds.Closed);
+        var closedStatus = closed.Status;
+        var deletedStatus = deleted.Status;
+        var expectedChanges = stages.Count(stage => stage.Status.Id != WorkflowStatusIds.Closed && stage.Status.Id != statusId);
+        var selectedStatus = new StatusEditState(statusId, statusName);
+
+        var changedCount = store.ApplyContractStatusToStages(selectedStatus);
+
+        Assert.Equal(expectedChanges, changedCount);
+        Assert.Same(closedStatus, closed.Status);
+        Assert.Same(deletedStatus, deleted.Status);
+        Assert.All(stages.Where(stage => stage != closed), stage =>
+        {
+            Assert.Equal(statusId, stage.Status.Id);
+            Assert.Contains(stage.Status.Id!.Value, WorkflowStatusIds.StageStatusIds);
+            if (stage.Original.Status.Id != statusId)
+            {
+                Assert.Equal(statusName, stage.Status.Name);
+                Assert.True(stage.HasStatusChanges);
+            }
+        });
+        Assert.Equal(0, store.ApplyContractStatusToStages(selectedStatus));
+    }
+
+    [Theory]
+    [InlineData(WorkflowStatusIds.Annulled)]
+    [InlineData(WorkflowStatusIds.Frozen)]
+    public void ApplyContractStatusToStages_UsesCurrentStatusRatherThanOriginalStatus(long statusId)
+    {
+        var closedNow = StageEditState.FromRow(CreateRow(("id", 1L), ("status_id", WorkflowStatusIds.InProgress)));
+        closedNow.Status = new StatusEditState(WorkflowStatusIds.Closed, "Закрыт");
+        var reopened = StageEditState.FromRow(CreateRow(("id", 2L), ("status_id", WorkflowStatusIds.Closed)));
+        reopened.Status = new StatusEditState(WorkflowStatusIds.InProgress, "В работе");
+        var store = new ContractWorkflowStore();
+        store.SetContractStageEditStates([closedNow, reopened]);
+
+        var changedCount = store.ApplyContractStatusToStages(new StatusEditState(statusId, "Selected status"));
+
+        Assert.Equal(1, changedCount);
+        Assert.Equal(WorkflowStatusIds.Closed, closedNow.Status.Id);
+        Assert.Equal(statusId, reopened.Status.Id);
+        Assert.Contains(reopened.Status.Id!.Value, WorkflowStatusIds.StageStatusIds);
+    }
+
+    [Theory]
+    [InlineData(WorkflowStatusIds.Draft)]
+    [InlineData(WorkflowStatusIds.Signed)]
+    [InlineData(WorkflowStatusIds.Closed)]
+    public void ApplyContractStatusToStages_DoesNotCascadeOtherContractStatuses(long statusId)
+    {
+        var stage = StageEditState.CreateNew(0);
+        var originalStatus = stage.Status;
+        var store = new ContractWorkflowStore();
+        store.SetContractStageEditStates([stage]);
+
+        var changedCount = store.ApplyContractStatusToStages(new StatusEditState(statusId, "Contract status"));
+
+        Assert.Equal(0, changedCount);
+        Assert.Same(originalStatus, stage.Status);
+    }
+
     [Fact]
     public void SetAllStagesExpanded_RepeatedCyclesPreserveEditsAndSelectionAndExcludeDeletedStages()
     {

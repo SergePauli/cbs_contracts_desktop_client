@@ -1,5 +1,6 @@
 using System.Text.Json;
 using CbsContractsDesktopClient.Models.References;
+using CbsContractsDesktopClient.ViewModels.Workflow;
 using CbsContractsDesktopClient.ViewModels.Workflow.EditStates;
 using Xunit;
 
@@ -7,6 +8,37 @@ namespace CbsContractsDesktopClient.Tests;
 
 public sealed class ContractEditStateTests
 {
+    public static IEnumerable<object[]> ContractStatuses =>
+        WorkflowStatusIds.ContractStatusIds.Select(id => new object[] { id });
+
+    [Theory]
+    [MemberData(nameof(ContractStatuses))]
+    public void StatusTransitions_ReturnOnlyAllowedContractStatuses(long originalStatusId)
+    {
+        var state = ContractEditState.FromRow(CreateRow(
+            ("id", 20L), ("status_id", originalStatusId), ("status.name", $"Status {originalStatusId}")))!;
+        var closedAt = new DateTimeOffset(2026, 10, 2, 0, 0, 0, TimeSpan.Zero);
+
+        state.ApplyClosedStatusPreview(closedAt);
+
+        Assert.Equal(WorkflowStatusIds.Closed, state.Status.Id);
+        Assert.Contains(state.Status.Id!.Value, WorkflowStatusIds.ContractStatusIds);
+        Assert.Equal(closedAt, state.ClosedAt);
+
+        state.RestoreStatusPreview();
+
+        Assert.Equal(originalStatusId, state.Status.Id);
+        Assert.Contains(state.Status.Id!.Value, WorkflowStatusIds.ContractStatusIds);
+        Assert.Null(state.ClosedAt);
+
+        state.ApplyClosedStatusPreview(closedAt);
+        state.RestoreOriginal();
+
+        Assert.Equal(originalStatusId, state.Status.Id);
+        Assert.Contains(state.Status.Id!.Value, WorkflowStatusIds.ContractStatusIds);
+        Assert.Null(state.ClosedAt);
+    }
+
     [Fact]
     public void FromRow_RequiresContractStatusId()
     {

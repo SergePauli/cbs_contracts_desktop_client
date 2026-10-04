@@ -37,14 +37,47 @@ public sealed class ActivityReportLoaderTests
         Assert.True(filters.ContainsKey("or"));
     }
 
+    [Fact]
+    public async Task ExportSnapshot_KeepsLoadedPeriodAndRowsWithoutNewQueries()
+    {
+        var queries = new ActivityReportQueryService();
+        var loader = new ActivityReportLoader(queries);
+        var start = new DateTimeOffset(2026, 10, 1, 0, 0, 0, TimeSpan.Zero);
+        var store = new ActivityReportStore { StartDate = start, EndDate = start.AddDays(1) };
+        await store.LoadAsync(loader, default);
+        var requestCount = queries.RequestCount;
+        store.StartDate = start.AddMonths(1);
+        store.EndDate = start.AddMonths(1).AddDays(1);
+
+        var snapshot = store.CreateExportSnapshot();
+
+        Assert.Equal(start, snapshot.StartDate);
+        Assert.Equal(start.AddDays(1), snapshot.EndDate);
+        Assert.Equal(requestCount, queries.RequestCount);
+        Assert.Equal(7, snapshot.Sections.Count);
+        var original = store.Sections.SelectMany(section => section.Rows).First().DisplayRow;
+        var exported = snapshot.Sections.SelectMany(section => section.Rows).First().DisplayRow;
+        var originalName = exported.GetValue("num")?.ToString();
+        original.Values["num"] = JsonSerializer.SerializeToElement("changed");
+        original.RefreshResolvedValues();
+        Assert.Equal(originalName, exported.GetValue("num")?.ToString());
+
+        store.EndDate = store.StartDate.AddDays(-1);
+        await store.LoadAsync(loader, default);
+        Assert.NotNull(store.ErrorMessage);
+        Assert.Equal(start, store.CreateExportSnapshot().StartDate);
+    }
+
     private sealed class ActivityReportQueryService : IDataQueryService
     {
+        public int RequestCount { get; private set; }
         public List<DataQueryRequest> DeletedTargetAuditRequests { get; } = [];
 
         public Task<IReadOnlyList<TItem>> GetDataAsync<TItem>(
             DataQueryRequest request,
             CancellationToken cancellationToken = default)
         {
+            RequestCount++;
             var rows = ResolveRows(request);
             return Task.FromResult((IReadOnlyList<TItem>)(object)rows);
         }
