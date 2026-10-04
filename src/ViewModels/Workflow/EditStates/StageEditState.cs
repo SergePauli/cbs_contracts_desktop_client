@@ -184,13 +184,8 @@ public sealed class StageEditState : IEditState
 
     public bool ApplyStatusAfterContractSigned()
     {
-        if (Status.Id == WorkflowStatusIds.Draft)
-        {
-            Status = new StatusEditState(WorkflowStatusIds.Signed, "Подписан");
-            return true;
-        }
-
-        if (Status.Id is not null || StageDeadlineBusinessRules.IsPaymentBasedDeadlineMode(DeadlineKind))
+        if (Status.Id is not null
+            || StageDeadlineBusinessRules.IsPaymentBasedDeadlineMode(DeadlineKind))
         {
             return false;
         }

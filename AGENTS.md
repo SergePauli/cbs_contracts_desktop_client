@@ -1,6 +1,7 @@
 use utf-8 for reading, file creation, or updates
 
 Workflow rules:
+- Changes to WorkflowStatusIds (including status constants and the StageStatusIds/ContractStatusIds sets) require separate explicit user approval before editing. Reading or using the existing definitions in business logic, dialogs, filters, and tests does not require this approval. Do not ask again for a change already explicitly approved in the current conversation.
 - Do not create or run new tests until the code changes are approved.
 - Add or update tests immediately before committing approved changes.
 - When formatting UI output, render static text that is always present, such as labels like "прочие задачи: ", with the normal text style for that area. Render dynamic text that depends on the selected row or object, such as IDs, names, task lists, and performer lists, with the bold/accent style for that area.

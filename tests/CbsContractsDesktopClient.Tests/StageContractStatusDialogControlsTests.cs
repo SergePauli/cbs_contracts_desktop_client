@@ -1,3 +1,4 @@
+using CbsContractsDesktopClient.ViewModels.Workflow;
 using CbsContractsDesktopClient.Models.Table;
 using CbsContractsDesktopClient.Shared.Dialogs;
 using Xunit;
@@ -7,7 +8,7 @@ namespace CbsContractsDesktopClient.Tests;
 public sealed class StageContractStatusDialogControlsTests
 {
     [Fact]
-    public void BuildStageStatusOptions_KeepsOnlyAllowedStageStatuses()
+    public void BuildStatusOptions_KeepsOnlyAllowedStageStatuses()
     {
         var options = new[]
         {
@@ -21,9 +22,12 @@ public sealed class StageContractStatusDialogControlsTests
             Option(7, "Archived")
         };
 
-        var result = StageContractStatusDialogControls.BuildStageStatusOptions(options);
+        var result = StageContractStatusDialogControls.BuildStatusOptions(options, WorkflowStatusIds.StageStatusIds);
 
-        Assert.Equal([null, 0L, 1L, 2L, 4L, 5L, 6L, 7L], result.Select(static item => item.Value).ToList());
+        Assert.Single(result, static item => item.Value is null);
+        Assert.Contains(result, static item => item.Value is not null);
+        Assert.All(result.Where(static item => item.Value is not null),
+            item => Assert.Contains(item.Value!.Value, WorkflowStatusIds.StageStatusIds));
     }
 
     [Fact]

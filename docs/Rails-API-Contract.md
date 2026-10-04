@@ -62,6 +62,17 @@
 
 ## Automatic workflow audit entries
 
+- Allowed Stage and Contract status IDs are defined once in `WorkflowStatusIds.StageStatusIds`
+  and `WorkflowStatusIds.ContractStatusIds`. `Draft` (`0`) and `Signed` (`1`) are Contract statuses only.
+  A Stage may have `status_id = null` (undefined status).
+- Contract signing may move a Stage with an empty status to `InProgress` (`2`) only
+  when its deadline mode is not based on prepayment. Other existing Stage statuses are preserved.
+- Selecting Annulled or Frozen for a Contract applies that status to its non-deleted Stages,
+  including Stages with an undefined status, except those whose current edit status is Closed.
+  The cascade updates edit state before rendering and uses the existing stage mutation builders
+  on save. Actual changes produce a Contract cause audit entry for `status_id`.
+- Status filter providers and edit dialogs use these entity-specific sets independently:
+  dialogs determine their input options and do not consume table filter options.
 - Automatic workflow changes are recorded by creating a separate `Audit` row after the related
   `Contract` or `Stage` mutation succeeds.
 - The client-created Audit row describes the source field whose user-entered change triggered the

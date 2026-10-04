@@ -46,7 +46,7 @@ namespace CbsContractsDesktopClient.Views.Shell
         private const string ProfileModel = "Profile";
         private const string AddressModel = "Address";
 
-        private static readonly IReadOnlySet<long> ContractStatusIds = new HashSet<long> { 0, 1, 5, 6, 7 };
+        private readonly ContractStatusFilterOptionsProvider _contractStatusFilterOptionsProvider;
 
         private readonly IDataQueryService _dataQueryService;
         private readonly IModelMutationService _modelMutationService;
@@ -78,6 +78,7 @@ namespace CbsContractsDesktopClient.Views.Shell
 
         public ContractHostView()
         {
+            _contractStatusFilterOptionsProvider = App.Services.GetRequiredService<ContractStatusFilterOptionsProvider>();
             _dataQueryService = App.Services.GetRequiredService<IDataQueryService>();
             _modelMutationService = App.Services.GetRequiredService<IModelMutationService>();
             _referenceLookupCacheService = App.Services.GetRequiredService<IReferenceLookupCacheService>();
@@ -194,46 +195,9 @@ namespace CbsContractsDesktopClient.Views.Shell
 
         private async Task LoadContractOptionsSourcesAsync()
         {
-            OptionsRegistry.Set("ContractStatus", await LoadContractStatusOptionsAsync());
+            OptionsRegistry.Set("ContractStatus", await _contractStatusFilterOptionsProvider.LoadAsync());
             OptionsRegistry.Set("TaskKind", await LoadTaskKindCodeOptionsAsync());
             TableView.SetFilterOptionsSources(OptionsRegistry.Snapshot());
-        }
-
-        private async Task<IReadOnlyList<CbsTableFilterOptionDefinition>> LoadContractStatusOptionsAsync()
-        {
-            var statusOptions = await _contractWorkflowStore.GetAllStatusOptionsAsync(_referenceLookupCacheService);
-            return statusOptions
-                .Where(static option => JsonDataReader.TryGetLong(option.Value) is long id && ContractStatusIds.Contains(id))
-                .OrderBy(static option => JsonDataReader.TryGetLong(option.Value))
-                .ToList();
-        }
-
-        private async Task<IReadOnlyList<CbsTableFilterOptionDefinition>> LoadStageStatusOptionsAsync()
-        {
-            var statusOptions = await _contractWorkflowStore.GetAllStatusOptionsAsync(_referenceLookupCacheService);
-            var optionsById = statusOptions
-                .Where(static option => JsonDataReader.TryGetLong(option.Value) is not null)
-                .GroupBy(static option => JsonDataReader.TryGetLong(option.Value)!.Value)
-                .ToDictionary(static group => group.Key, static group => group.First());
-
-            var result = new List<CbsTableFilterOptionDefinition>
-            {
-                new()
-                {
-                    Value = null,
-                    Label = "Не определен"
-                }
-            };
-
-            foreach (var statusId in StageContractStatusDialogControls.StageStatusIds.Order())
-            {
-                if (optionsById.TryGetValue(statusId, out var option))
-                {
-                    result.Add(option);
-                }
-            }
-
-            return result;
         }
 
         private async Task<IReadOnlyList<CbsTableFilterOptionDefinition>> LoadTaskKindCodeOptionsAsync()
@@ -703,7 +667,6 @@ namespace CbsContractsDesktopClient.Views.Shell
                     contract,
                     OptionsRegistry.Get("TaskKind"),
                     taskKindItems,
-                    OptionsRegistry.Get("ContractStatus"),
                     allStatusOptions,
                     _contragentLookupService.LoadOptionsAsync,
                     _contractWorkflowFactory.LoadContragentCardRowAsync)
@@ -802,7 +765,7 @@ namespace CbsContractsDesktopClient.Views.Shell
                 return;
             }
 
-            var statusOptions = await LoadStageStatusOptionsAsync();
+            var statusOptions = await _contractWorkflowStore.GetAllStatusOptionsAsync(_referenceLookupCacheService);
             var employeeItems = await LoadOziEmployeeItemsAsync();
             StageOziEditDialog dialog;
             try
@@ -876,7 +839,7 @@ namespace CbsContractsDesktopClient.Views.Shell
                 return;
             }
 
-            var statusOptions = await LoadStageStatusOptionsAsync();
+            var statusOptions = await _contractWorkflowStore.GetAllStatusOptionsAsync(_referenceLookupCacheService);
             StageFinEditDialog dialog;
             try
             {
@@ -949,7 +912,6 @@ namespace CbsContractsDesktopClient.Views.Shell
                 contract,
                 OptionsRegistry.Get("TaskKind"),
                 taskKindItems,
-                OptionsRegistry.Get("ContractStatus"),
                 allStatusOptions,
                 _contragentLookupService.LoadOptionsAsync,
                 _contractWorkflowFactory.LoadContragentCardRowAsync,

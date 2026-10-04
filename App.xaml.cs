@@ -151,6 +151,7 @@ namespace CbsContractsDesktopClient
             services.AddSingleton<ITablePageDefinitionService, TablePageDefinitionService>();
             services.AddSingleton<IReferenceLookupCacheService, ReferenceLookupCacheService>();
             services.AddSingleton<StageStatusFilterOptionsProvider>();
+            services.AddSingleton<ContractStatusFilterOptionsProvider>();
             services.AddSingleton<IsecurityToolCatalogService>();
             services.AddSingleton<IsecurityToolEditWorkflow>();
             services.AddSingleton<IContragentLookupService, ContragentLookupService>();
@@ -161,6 +162,7 @@ namespace CbsContractsDesktopClient
             services.AddSingleton<ContragentDetailStore>();
             services.AddSingleton<TablePageStore>();
             services.AddSingleton<CbsContractsDesktopClient.Services.Export.TableExcelExportService>();
+            services.AddSingleton<CbsContractsDesktopClient.Services.Export.ActivityReportExcelExportService>();
             services.AddSingleton<ContractWorkflowStore>();
             services.AddSingleton<OrderWorkflowStore>();
             services.AddSingleton<OrderPositionsStore>();

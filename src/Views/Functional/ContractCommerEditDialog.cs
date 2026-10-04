@@ -38,8 +38,7 @@ namespace CbsContractsDesktopClient.Views.Functional
         private readonly ContractCommentWorkflow _commentWorkflow;
         private readonly IReadOnlyList<CbsTableFilterOptionDefinition> _taskKindOptions;
         private readonly IReadOnlyList<ReferenceLookupItem> _stageTaskKindItems;
-        private readonly IReadOnlyList<CbsTableFilterOptionDefinition> _contractStatusOptions;
-        private readonly IReadOnlyList<CbsTableFilterOptionDefinition> _stageStatusOptions;
+        private readonly IReadOnlyList<CbsTableFilterOptionDefinition> _statusOptions;
         private readonly Func<string, CancellationToken, Task<IReadOnlyList<CbsTableFilterOptionDefinition>>> _loadContragentOptionsAsync;
         private readonly Func<long, CancellationToken, Task<TableDataRow>> _loadContragentCardAsync;
         private readonly IHolidayRecalculationService _holidayRecalculationService;
@@ -112,8 +111,7 @@ namespace CbsContractsDesktopClient.Views.Functional
             TableDataRow contract,
             IReadOnlyList<CbsTableFilterOptionDefinition> taskKindOptions,
             IReadOnlyList<ReferenceLookupItem> stageTaskKindItems,
-            IReadOnlyList<CbsTableFilterOptionDefinition> contractStatusOptions,
-            IReadOnlyList<CbsTableFilterOptionDefinition> stageStatusOptions,
+            IReadOnlyList<CbsTableFilterOptionDefinition> statusOptions,
             Func<string, CancellationToken, Task<IReadOnlyList<CbsTableFilterOptionDefinition>>> loadContragentOptionsAsync,
             Func<long, CancellationToken, Task<TableDataRow>> loadContragentCardAsync,
             bool isCreateMode = false,
@@ -124,8 +122,7 @@ namespace CbsContractsDesktopClient.Views.Functional
             ArgumentNullException.ThrowIfNull(contract);
             ArgumentNullException.ThrowIfNull(taskKindOptions);
             ArgumentNullException.ThrowIfNull(stageTaskKindItems);
-            ArgumentNullException.ThrowIfNull(contractStatusOptions);
-            ArgumentNullException.ThrowIfNull(stageStatusOptions);
+            ArgumentNullException.ThrowIfNull(statusOptions);
             ArgumentNullException.ThrowIfNull(loadContragentOptionsAsync);
             ArgumentNullException.ThrowIfNull(loadContragentCardAsync);
 
@@ -136,8 +133,7 @@ namespace CbsContractsDesktopClient.Views.Functional
             _dataQueryService = App.Services.GetRequiredService<IDataQueryService>();
             _taskKindOptions = taskKindOptions;
             _stageTaskKindItems = stageTaskKindItems;
-            _contractStatusOptions = contractStatusOptions;
-            _stageStatusOptions = stageStatusOptions;
+            _statusOptions = statusOptions;
             _loadContragentOptionsAsync = loadContragentOptionsAsync;
             _loadContragentCardAsync = loadContragentCardAsync;
             _holidayRecalculationService = App.Services.GetRequiredService<IHolidayRecalculationService>();
@@ -517,7 +513,9 @@ namespace CbsContractsDesktopClient.Views.Functional
         private void ConfigureStatusCombo()
         {
             var statusId = ResolveStatusId();
-            var statusOptions = BuildStatusOptions(_contractStatusOptions, includeEmpty: false);
+            var statusOptions = BuildStatusOptions(_statusOptions, WorkflowStatusIds.ContractStatusIds)
+                .Where(static option => option.Value is not null)
+                .ToList();
             if (statusOptions.All(option => option.Value != statusId))
             {
                 throw new InvalidOperationException($"Contract status options must contain status id {statusId}.");
@@ -547,6 +545,20 @@ namespace CbsContractsDesktopClient.Views.Functional
             if (option is null)
             {
                 return;
+            }
+
+            var changedStageCount = _workflowStore.ApplyContractStatusToStages(new StatusEditState(option.Value, option.Label));
+            if (changedStageCount > 0)
+            {
+                var contract = _workflowStore.SelectedContractEditState
+                    ?? throw new InvalidOperationException("ContractCommerEditDialog.ApplyContractStatusBusinessLogic: SelectedContractEditState is not set.");
+                contract.SetAutomationCauseAudit(
+                    "status_id",
+                    $"Изменение статуса контракта на «{option.Label}» изменило статусы незакрытых этапов: {changedStageCount}",
+                    contract.Original.Status.Name
+                        ?? throw new InvalidOperationException("ContractCommerEditDialog.ApplyContractStatusBusinessLogic: original contract status name is not set."),
+                    option.Label);
+                RefreshStagesStack();
             }
 
             if (string.Equals(option.Label, "Подписан", StringComparison.CurrentCultureIgnoreCase))
@@ -579,7 +591,7 @@ namespace CbsContractsDesktopClient.Views.Functional
                 throw new InvalidOperationException("Contract edit row must contain status_id or status.id.");
             }
 
-            return _contractStatusOptions
+            return _statusOptions
                 .Where(static option => string.Equals(option.Label, "В проекте", StringComparison.CurrentCultureIgnoreCase))
                 .Select(static option => TryGetLong(option.Value))
                 .FirstOrDefault(static id => id is not null)
@@ -1481,7 +1493,7 @@ namespace CbsContractsDesktopClient.Views.Functional
 
         private void RefreshStageSupplyVisibility(StageEditState stage, ContractStageTreeItem supplyTreeItem)
         {
-            var isVisible = stage.TaskKind.Code == "20";
+            var isVisible = stage.TaskKind.Code is "20" or "00";
             if (!isVisible)
             {
                 supplyTreeItem.IsExpanded = false;
@@ -2091,7 +2103,7 @@ namespace CbsContractsDesktopClient.Views.Functional
 
         private void ConfigureStageStatusDropdown(Dropdown dropdown, StageEditState stage)
         {
-            var options = BuildStageStatusOptions(_stageStatusOptions);
+            var options = BuildStatusOptions(_statusOptions, WorkflowStatusIds.StageStatusIds);
             var selectedStatusId = stage.Status.Id
                 ?? options.FirstOrDefault(option => string.Equals(option.Label, stage.Status.Name, StringComparison.CurrentCultureIgnoreCase))?.Value;
             ConfigureStatusDropdown(dropdown, options, selectedStatusId, option =>

@@ -1,14 +1,53 @@
+using CbsContractsDesktopClient.ViewModels.Workflow;
 using System.Text.Json;
 using CbsContractsDesktopClient.Models.Data;
 using CbsContractsDesktopClient.Models.References;
 using CbsContractsDesktopClient.Services;
 using CbsContractsDesktopClient.Services.References;
+using CbsContractsDesktopClient.Shared.Data;
 using Xunit;
 
 namespace CbsContractsDesktopClient.Tests;
 
 public sealed class ReferenceLookupCacheServiceTests
 {
+    [Fact]
+    public async Task ContractStatusFilterOptions_ContainOnlyAllowedContractStatuses()
+    {
+        var dataQueryService = new FakeDataQueryService(
+            Enumerable.Range(0, 9)
+                .Select(id => CreateRow(("id", id), ("name", $"Status {id}")))
+                .ToList());
+        var provider = new ContractStatusFilterOptionsProvider(new ReferenceLookupCacheService(dataQueryService));
+
+        var result = await provider.LoadAsync();
+        var ids = result.Select(option => JsonDataReader.TryGetLong(option.Value)).ToList();
+
+        Assert.NotEmpty(ids);
+        Assert.All(ids, id => Assert.Contains(id!.Value, WorkflowStatusIds.ContractStatusIds));
+        Assert.Equal("Status", Assert.Single(dataQueryService.Requests).Model);
+    }
+
+    [Fact]
+    public async Task StageStatusFilterOptions_ContainOnlyAllowedStageStatuses()
+    {
+        var dataQueryService = new FakeDataQueryService(
+            Enumerable.Range(0, 9)
+                .Select(id => CreateRow(("id", id), ("name", $"Status {id}")))
+                .ToList());
+        var provider = new StageStatusFilterOptionsProvider(new ReferenceLookupCacheService(dataQueryService));
+
+        var result = await provider.LoadAsync();
+        var ids = result.Select(option => JsonDataReader.TryGetLong(option.Value)).ToList();
+
+        Assert.Single(ids, id => id is null);
+        Assert.Contains(ids, id => id is not null);
+        Assert.Equal("Не определен", result[0].Label);
+        Assert.All(ids.Where(id => id is not null),
+            id => Assert.Contains(id!.Value, WorkflowStatusIds.StageStatusIds));
+        Assert.Equal("Status", Assert.Single(dataQueryService.Requests).Model);
+    }
+
     [Fact]
     public async Task GetOptionsAsync_UsesOwnershipCardPresetAndCachesResult()
     {

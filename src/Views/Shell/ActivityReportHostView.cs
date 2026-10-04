@@ -167,7 +167,7 @@ public sealed partial class ActivityReportHostView : ContentHostViewBase
             Height = Math.Clamp(48 + section.Rows.Count * 22, 70, 280),
             HorizontalAlignment = HorizontalAlignment.Stretch,
             Density = CbsTableDensity.Compact,
-            Columns = BuildColumns(section.Kind),
+            Columns = ActivityReportTableDefinitions.BuildColumns(section.Kind),
             ItemsSource = section.Rows.Select(row => row.DisplayRow).ToList(),
             LoadedCount = section.Rows.Count,
             TotalCount = section.Rows.Count,
@@ -273,89 +273,6 @@ public sealed partial class ActivityReportHostView : ContentHostViewBase
         }
     }
 
-    private static IReadOnlyList<CbsTableColumnDefinition> BuildColumns(ActivityReportSectionKind kind)
-    {
-        var columns = new List<CbsTableColumnDefinition>
-        {
-            Column("num", "Номер", "7rem"),
-            Column("is_gov", "Гос", "3rem", CbsTableColumnAlignment.Center, CbsTableBodyMode.BooleanIcon),
-            DateColumn("start", "Дата", "7rem"),
-            Column("contragent", "Контрагент", "18rem"),
-            Column("cost", "Сумма", "8rem", CbsTableColumnAlignment.Right, bodyTemplateKey: "ActivityReportDeletedAmount")
-        };
-        if (kind is ActivityReportSectionKind.StatusChanges or ActivityReportSectionKind.DeadlineChanges)
-        {
-            columns.Add(Column("old_value", "Предыдущий", "8rem"));
-            columns.Add(Column("new_value", "Новый", "8rem"));
-        }
-        else if (kind == ActivityReportSectionKind.AddedContracts)
-        {
-            columns.Add(Column("status", "Статус", "8rem"));
-        }
-        else if (kind == ActivityReportSectionKind.PendingStages)
-        {
-            columns.Add(Column("new_value", "Статус", "8rem"));
-        }
-        else if (kind is ActivityReportSectionKind.Funding or ActivityReportSectionKind.Payments)
-        {
-            columns.Add(Column("operation", "Операция", "12rem"));
-        }
-        columns.Add(Column(
-            "when",
-            GetEventTimeHeader(kind),
-            "9rem"));
-        columns.Add(Column("who", "Ответственный", "10rem"));
-        if (kind == ActivityReportSectionKind.Comments)
-        {
-            columns.Add(Column("new_value", "Содержание", "18rem"));
-        }
-        return columns;
-    }
-
-    private static string GetEventTimeHeader(ActivityReportSectionKind kind) => kind switch
-    {
-        ActivityReportSectionKind.StatusChanges => "Изменён",
-        ActivityReportSectionKind.PendingStages => "Передан",
-        ActivityReportSectionKind.AddedContracts => "Добавлен",
-        ActivityReportSectionKind.DeadlineChanges => "Изменён",
-        ActivityReportSectionKind.Comments => "Добавлен",
-        ActivityReportSectionKind.Funding => "Когда",
-        ActivityReportSectionKind.Payments => "Внесена",
-        _ => throw new InvalidOperationException($"Неизвестный раздел отчета: {kind}.")
-    };
-
-    private static CbsTableColumnDefinition DateColumn(string field, string header, string width) => new()
-    {
-        FieldKey = field,
-        Header = header,
-        DefaultWidth = width,
-        IsSortable = false,
-        IsFilterable = false,
-        Filter = new CbsTableColumnFilterDefinition
-        {
-            IsEnabled = false,
-            Mode = DataFilterMode.Date
-        }
-    };
-
-    private static CbsTableColumnDefinition Column(
-        string field,
-        string header,
-        string width,
-        CbsTableColumnAlignment alignment = CbsTableColumnAlignment.Left,
-        CbsTableBodyMode bodyMode = CbsTableBodyMode.Text,
-        string? bodyTemplateKey = null) => new()
-    {
-        FieldKey = field,
-        Header = header,
-        DefaultWidth = width,
-        Alignment = alignment,
-        BodyMode = bodyMode,
-        BodyTemplateKey = bodyTemplateKey,
-        IsSortable = false,
-        IsFilterable = false
-    };
-
     private void SetSection(ActivityReportSection section, CbsTableView table, bool isExpanded)
     {
         switch (section.Kind)
@@ -425,6 +342,10 @@ public sealed partial class ActivityReportHostView : ContentHostViewBase
 
     private async void OnLoaded(object sender, RoutedEventArgs e)
     {
+        _store.PropertyChanged += OnExportStoreChanged;
+        RefreshExportAvailability();
+        if (_store.Sections.Count > 0 && _sectionTables.Count == 0)
+            RenderSections();
         if (_initialLoadStarted || _store.Sections.Count > 0)
         {
             return;
@@ -443,6 +364,8 @@ public sealed partial class ActivityReportHostView : ContentHostViewBase
 
     private void OnUnloaded(object sender, RoutedEventArgs e)
     {
+        _store.PropertyChanged -= OnExportStoreChanged;
+        _exportCts?.Cancel();
         _loadCts?.Cancel();
         _detailCts?.Cancel();
         _workflowStore.ClearRowDetailSelection();

@@ -31,6 +31,9 @@ public sealed record ActivityReportSection(
 
 public sealed record ActivityReportResult(IReadOnlyList<ActivityReportSection> Sections);
 
+public sealed record ActivityReportSnapshot(DateTimeOffset StartDate, DateTimeOffset EndDate,
+    IReadOnlyList<ActivityReportSection> Sections);
+
 public sealed class ActivityReportLimitExceededException : InvalidOperationException
 {
     public ActivityReportLimitExceededException(string sectionTitle)

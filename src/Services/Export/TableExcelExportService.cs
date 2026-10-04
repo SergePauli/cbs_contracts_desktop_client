@@ -23,9 +23,10 @@ public sealed class TableExcelExportService(IDataQueryService queries)
             if (request.Columns.Count == 0)
                 throw new InvalidOperationException("Нет видимых столбцов для экспорта.");
             progress.Report(new(0, total));
-            var writer = new ExcelTableWriter(temporaryPath, request, presentation, columnWidths);
+            var writer = new ExcelTableWriter(temporaryPath, request.Title, presentation);
             try
             {
+                writer.BeginSheet(new("Данные", request.Columns, request.RowStyleKey, columnWidths));
                 var offset = 0;
                 while (offset < total)
                 {

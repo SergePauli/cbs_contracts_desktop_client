@@ -11,9 +11,9 @@ namespace CbsContractsDesktopClient.Services.Export;
 internal sealed class ExcelTableWriter : IDisposable
 {
     private readonly SpreadsheetDocument _document;
-    private readonly OpenXmlWriter _writer;
+    private OpenXmlWriter _writer = null!;
     private readonly WorkbookStylesPart _stylesPart;
-    private readonly TableExportRequest _request;
+    private ExcelSheetDefinition _sheet = null!;
     private readonly TablePresentationContext _presentation;
     private readonly Fonts _fonts = new();
     private readonly Fills _fills = new(new Fill(new PatternFill { PatternType = PatternValues.None }),
@@ -23,19 +23,30 @@ internal sealed class ExcelTableWriter : IDisposable
     private readonly Dictionary<(string, uint, uint, bool, CbsTableColumnAlignment, double), uint> _styleIds = [];
     private uint _rowIndex = 1;
 
-    public ExcelTableWriter(string path, TableExportRequest request, TablePresentationContext presentation,
-        IReadOnlyList<double> columnWidths)
+    public ExcelTableWriter(string path, string title, TablePresentationContext presentation)
     {
-        _request = request;
         _presentation = presentation;
         _document = SpreadsheetDocument.Create(path, SpreadsheetDocumentType.Workbook);
         var workbook = _document.AddWorkbookPart();
         workbook.Workbook = new Workbook();
         _stylesPart = workbook.AddNewPart<WorkbookStylesPart>();
+        _document.PackageProperties.Title = title;
+        workbook.Workbook.Append(new Sheets());
+    }
+
+    public void BeginSheet(ExcelSheetDefinition definition)
+    {
+        if (_writer is not null) CompleteSheet();
+        if (definition.Columns.Count == 0)
+            throw new InvalidOperationException("Нет видимых столбцов для экспорта.");
+        _sheet = definition;
+        _rowIndex = 1;
+        var workbook = _document.WorkbookPart!;
+        var sheets = workbook.Workbook.GetFirstChild<Sheets>()!;
         var sheet = workbook.AddNewPart<WorksheetPart>();
-        _document.PackageProperties.Title = request.Title;
-        workbook.Workbook.Append(new Sheets(new Sheet { Name = "Данные", SheetId = 1,
-            Id = workbook.GetIdOfPart(sheet) }));
+        sheets.Append(new Sheet { Name = definition.Name, SheetId = (uint)sheets.ChildElements.Count + 1,
+            Id = workbook.GetIdOfPart(sheet) });
+        var presentation = _presentation;
         _writer = OpenXmlWriter.Create(sheet);
         _writer.WriteStartElement(new Worksheet());
         _writer.WriteElement(new SheetViews(new SheetView(new Pane
@@ -43,13 +54,13 @@ internal sealed class ExcelTableWriter : IDisposable
             VerticalSplit = 1, TopLeftCell = "A2", ActivePane = PaneValues.BottomLeft, State = PaneStateValues.Frozen
         }) { WorkbookViewId = 0 }));
         var columns = new Columns();
-        for (var i = 0; i < request.Columns.Count; i++)
+        for (var i = 0; i < definition.Columns.Count; i++)
             columns.Append(new Column { Min = (uint)i + 1, Max = (uint)i + 1,
-                Width = Math.Clamp((columnWidths[i] - 5) / 7, 1, 255), CustomWidth = true });
+                Width = Math.Clamp((definition.ColumnWidths[i] - 5) / 7, 1, 255), CustomWidth = true });
         _writer.WriteElement(columns);
         _writer.WriteStartElement(new SheetData());
         _writer.WriteStartElement(new Row { RowIndex = _rowIndex });
-        foreach (var column in request.Columns)
+        foreach (var column in definition.Columns)
             WriteCell(new(column.Header, column.Header, "General", presentation.Colors["ShellTableHeaderTextBrush"],
                 presentation.Colors["ShellTableHeaderBackgroundBrush"], true, column.Alignment,
                 presentation.FontSize switch { 14 => 13, 13 => 12.5, _ => 12 }));
@@ -58,16 +69,18 @@ internal sealed class ExcelTableWriter : IDisposable
 
     public void WriteRow(TableDataRow row)
     {
+        if (_rowIndex >= 1_048_576)
+            throw new InvalidOperationException($"Лист «{_sheet.Name}» превышает вместимость Excel.");
         _writer.WriteStartElement(new Row { RowIndex = ++_rowIndex });
-        foreach (var column in _request.Columns)
+        foreach (var column in _sheet.Columns)
         {
             try
             {
-                WriteCell(TableCellPresentationBuilder.Build(column, row, _request.RowStyleKey, _presentation));
+                WriteCell(TableCellPresentationBuilder.Build(column, row, _sheet.RowStyleKey, _presentation));
             }
             catch (Exception ex)
             {
-                throw new InvalidOperationException($"Экспорт: строка {_rowIndex}, столбец «{column.Header}» ({column.FieldKey}).", ex);
+                throw new InvalidOperationException($"Экспорт: лист «{_sheet.Name}», строка {_rowIndex}, столбец «{column.Header}» ({column.FieldKey}).", ex);
             }
         }
         _writer.WriteEndElement();
@@ -148,15 +161,22 @@ internal sealed class ExcelTableWriter : IDisposable
         return id;
     }
 
-    public void Complete()
+    private void CompleteSheet()
     {
         _writer.WriteEndElement();
         var lastColumn = string.Empty;
-        for (var n = _request.Columns.Count; n > 0; n = (n - 1) / 26)
+        for (var n = _sheet.Columns.Count; n > 0; n = (n - 1) / 26)
             lastColumn = (char)('A' + (n - 1) % 26) + lastColumn;
         _writer.WriteElement(new AutoFilter { Reference = $"A1:{lastColumn}{_rowIndex}" });
         _writer.WriteEndElement();
         _writer.Close();
+        _writer.Dispose();
+        _writer = null!;
+    }
+
+    public void Complete()
+    {
+        CompleteSheet();
         var gridColor = _presentation.Colors["ShellTableGridLineBrush"].ToString("X8");
         var borders = new Borders(new Border(
             new LeftBorder(new Color { Rgb = gridColor }) { Style = BorderStyleValues.Thin },
@@ -172,7 +192,7 @@ internal sealed class ExcelTableWriter : IDisposable
 
     public void Dispose()
     {
-        _writer.Dispose();
+        _writer?.Dispose();
         _document.Dispose();
     }
 }

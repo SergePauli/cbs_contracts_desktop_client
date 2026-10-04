@@ -328,7 +328,7 @@ namespace CbsContractsDesktopClient.Views.Shell
                 return;
             }
 
-            var statusOptions = OptionsRegistry.Get("StageStatus");
+            var statusOptions = await _contractWorkflowStore.GetAllStatusOptionsAsync(_referenceLookupCacheService);
             var employeeItems = await LoadOziEmployeeItemsAsync();
             StageOziEditDialog dialog;
             try
@@ -444,7 +444,7 @@ namespace CbsContractsDesktopClient.Views.Shell
                 return;
             }
 
-            var statusOptions = OptionsRegistry.Get("StageStatus");
+            var statusOptions = await _contractWorkflowStore.GetAllStatusOptionsAsync(_referenceLookupCacheService);
             StageFinEditDialog dialog;
             try
             {
@@ -821,7 +821,6 @@ namespace CbsContractsDesktopClient.Views.Shell
                     contract,
                     taskKindOptions,
                     taskKindItems,
-                    allStatusOptions,
                     allStatusOptions,
                     _contragentLookupService.LoadOptionsAsync,
                     _contractWorkflowFactory.LoadContragentCardRowAsync,

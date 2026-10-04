@@ -6,6 +6,7 @@ using CbsContractsDesktopClient.Models.Table;
 using CbsContractsDesktopClient.Services;
 using CbsContractsDesktopClient.Services.Export;
 using CbsContractsDesktopClient.Services.Table;
+using CbsContractsDesktopClient.ViewModels.Reports;
 using DocumentFormat.OpenXml.Packaging;
 using DocumentFormat.OpenXml.Spreadsheet;
 using DocumentFormat.OpenXml.Validation;
@@ -19,6 +20,90 @@ public sealed class TableExcelExportTests : IDisposable
     private string Output => Path.Combine(_directory, "table.xlsx");
 
     public TableExcelExportTests() => Directory.CreateDirectory(_directory);
+
+    [Fact]
+    public async Task ActivityExport_WritesSevenIndependentSheetsIncludingEmptySections()
+    {
+        var sheets = Enum.GetValues<ActivityReportSectionKind>().Select((kind, index) =>
+        {
+            var columns = ActivityReportTableDefinitions.BuildColumns(kind);
+            var row = JsonSerializer.Deserialize<TableDataRow>(JsonSerializer.Serialize(new
+            {
+                num = "=1+1", is_gov = true, start = "2026-10-02", contragent = "Контрагент",
+                cost = index == 0 ? (object)"удален" : 1234.56m, when = "02.10.2026", who = "Иванов"
+            }))!;
+            return new LoadedExcelSheet(new(kind.ToString(), columns, CbsTableRowStyleKey.None,
+                columns.Select(_ => 120d).ToArray()), index is 0 or 6 ? [row] : []);
+        }).ToArray();
+        var progress = new ProgressRecorder();
+
+        await new ActivityReportExcelExportService().ExportAsync("Активность", sheets, Presentation(), Output, progress, default);
+
+        using var book = SpreadsheetDocument.Open(Output, false);
+        Assert.Empty(new OpenXmlValidator().Validate(book));
+        var workbook = book.WorkbookPart!;
+        var exportedSheets = workbook.Workbook.Sheets!.Elements<Sheet>().ToArray();
+        Assert.Equal(sheets.Select(sheet => sheet.Definition.Name), exportedSheets.Select(sheet => sheet.Name!.Value));
+        for (var i = 0; i < sheets.Length; i++)
+        {
+            var worksheet = ((WorksheetPart)workbook.GetPartById(exportedSheets[i].Id!)).Worksheet;
+            var rows = worksheet.Descendants<Row>().ToArray();
+            Assert.Equal(sheets[i].Rows.Count + 1, rows.Length);
+            Assert.Equal(sheets[i].Definition.Columns.Select(column => column.Header), rows[0].Elements<Cell>().Select(cell => cell.InnerText));
+            Assert.Equal("A2", worksheet.Descendants<Pane>().Single().TopLeftCell!.Value);
+            Assert.Single(worksheet.Elements<AutoFilter>());
+            Assert.Empty(worksheet.Descendants<CellFormula>());
+            if (sheets[i].Rows.Count == 0) continue;
+            Assert.Equal("=1+1", rows[1].Elements<Cell>().First().InnerText);
+            var cost = rows[1].Elements<Cell>().ElementAt(4);
+            if (i == 0)
+            {
+                Assert.Equal("удален", cost.InnerText);
+                var styles = workbook.WorkbookStylesPart!.Stylesheet;
+                var format = styles.CellFormats!.Elements<CellFormat>().ElementAt((int)cost.StyleIndex!.Value);
+                var font = styles.Fonts!.Elements<Font>().ElementAt((int)format.FontId!.Value);
+                Assert.Equal("FFFF0000", font.Color!.Rgb!.Value);
+            }
+            else
+            {
+                Assert.Equal(CellValues.Number, cost.DataType!.Value);
+                Assert.Equal("1234.56", cost.CellValue!.Text);
+            }
+        }
+        Assert.Equal(new TableExportProgress(2, 2), progress.Last);
+    }
+
+    [Fact]
+    public async Task ActivityExport_CancellationBetweenSheetsPreservesExistingFile()
+    {
+        await File.WriteAllTextAsync(Output, "existing", System.Text.Encoding.UTF8);
+        var definition = new ExcelSheetDefinition("Первый", Request().Columns, CbsTableRowStyleKey.None, [60, 60, 60, 100, 100, 100]);
+        LoadedExcelSheet[] sheets = [new(definition, [Row(1, true)]), new(definition with { Name = "Второй" }, [Row(2, false)])];
+        using var cancellation = new CancellationTokenSource();
+        var progress = new ProgressRecorder { OnReport = value => { if (value.Written == 1) cancellation.Cancel(); } };
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => new ActivityReportExcelExportService()
+            .ExportAsync("Активность", sheets, Presentation(), Output, progress, cancellation.Token));
+
+        Assert.Equal("existing", await File.ReadAllTextAsync(Output, System.Text.Encoding.UTF8));
+        Assert.Equal(new[] { Output }, Directory.GetFiles(_directory));
+    }
+
+    [Fact]
+    public async Task ActivityExport_ErrorOnLaterSheetPreservesExistingFile()
+    {
+        await File.WriteAllTextAsync(Output, "existing", System.Text.Encoding.UTF8);
+        var definition = new ExcelSheetDefinition("Первый", [new() { FieldKey = "text", Header = "Текст" }], CbsTableRowStyleKey.None, [120]);
+        var invalidRow = new TableDataRow { Values = new() { ["text"] = JsonSerializer.SerializeToElement(new string('x', 32768)) } };
+        LoadedExcelSheet[] sheets = [new(definition, []), new(definition with { Name = "Второй" }, [invalidRow])];
+
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => new ActivityReportExcelExportService()
+            .ExportAsync("Активность", sheets, Presentation(), Output, new ProgressRecorder(), default));
+
+        Assert.Contains("Второй", error.Message);
+        Assert.Equal("existing", await File.ReadAllTextAsync(Output, System.Text.Encoding.UTF8));
+        Assert.Equal(new[] { Output }, Directory.GetFiles(_directory));
+    }
 
     [Theory]
     [InlineData("ru-RU")]
