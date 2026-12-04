@@ -1,4 +1,4 @@
-// Hosts the Stages table, department-specific stage dialogs, and contract detail footer.
+﻿// Hosts the Stages table, department-specific stage dialogs, and contract detail footer.
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -471,9 +471,9 @@ namespace CbsContractsDesktopClient.Views.Shell
             await ShowStageWorkflowDialogAsync(dialog, async () =>
             {
                 var refreshRow = sourceRow;
-                var stagePayload = dialog.BuildPayload();
-                var hasStageChanges = HasUpdatePayloadChanges(stagePayload);
-                var hasContractChanges = dialog.HasContractExternalNumberChanges();
+                var stagePayloads = dialog.BuildStagePayloads().Where(HasUpdatePayloadChanges).ToList();
+                var hasStageChanges = stagePayloads.Count > 0;
+                var hasContractChanges = dialog.HasContractChanges();
                 if (!hasStageChanges && !hasContractChanges)
                 {
                     return null;
@@ -481,17 +481,18 @@ namespace CbsContractsDesktopClient.Views.Shell
 
                 if (hasStageChanges)
                 {
-                    refreshRow = await SaveStagePayloadAsync(stagePayload);
+                    foreach (var stagePayload in stagePayloads)
+                        await SaveStagePayloadAsync(stagePayload);
                 }
 
                 if (hasContractChanges)
                 {
                     await _modelMutationService.UpdateAsync(
                         ContractModel,
-                        dialog.BuildContractExternalNumberPayload());
+                        dialog.BuildContractPayload());
                 }
 
-                if (hasStageChanges)
+                if (hasStageChanges || hasContractChanges)
                 {
                     await SaveAuditEntriesAsync(dialog.PendingAuditEntries);
                 }

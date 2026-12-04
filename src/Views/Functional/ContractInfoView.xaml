@@ -17,9 +17,7 @@
         </Grid.RowDefinitions>
 
         <StackPanel Spacing="12">
-            <ContentControl
-                x:Name="ContractTitleHost"
-                HorizontalAlignment="Center" />
+            <TextBlock x:Name="ContractTitleText" HorizontalAlignment="Center" FontSize="14" LineHeight="18" FontWeight="SemiBold" Foreground="{StaticResource ShellPrimaryTextBrush}" TextAlignment="Center" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis"/>
 
             <Grid ColumnSpacing="42" RowSpacing="6">
                 <Grid.ColumnDefinitions>
@@ -138,6 +136,23 @@
                 </StackPanel>
             </Grid>
 
+            <Border x:Name="ContractPaymentPanel" Padding="8" Background="{StaticResource ShellAccentPanelBackgroundAltBrush}" BorderBrush="{StaticResource ShellPanelBorderBrush}" BorderThickness="1" CornerRadius="6">
+                    <Grid ColumnSpacing="8" RowSpacing="6">
+                        <Grid.ColumnDefinitions><ColumnDefinition Width="130"/><ColumnDefinition Width="*"/><ColumnDefinition Width="106"/><ColumnDefinition Width="106"/><ColumnDefinition Width="106"/><ColumnDefinition Width="106"/></Grid.ColumnDefinitions>
+                        <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+                        <TextBlock Grid.RowSpan="2" Margin="4,0,4,0" VerticalAlignment="Center" FontSize="11" LineHeight="12" FontWeight="SemiBold" Foreground="{StaticResource ShellTableHeaderTextBrush}" Text="Оплата договора" TextWrapping="Wrap"/>
+                        <StackPanel Grid.Row="0" Grid.Column="1" Spacing="3"><TextBlock Text="Режим срока" FontSize="12"/><TextBlock x:Name="ContractPaymentKindText" FontWeight="SemiBold" TextWrapping="Wrap"/></StackPanel>
+                        <StackPanel Grid.Row="0" Grid.Column="2" Spacing="3"><TextBlock Text="Дней" FontSize="12"/><TextBlock x:Name="ContractPaymentDurationText" FontWeight="SemiBold" TextWrapping="Wrap"/></StackPanel>
+                        <StackPanel Grid.Row="0" Grid.Column="3" Spacing="3"><TextBlock Text="Срок оплаты" FontSize="12"/><TextBlock x:Name="ContractPaymentDeadlineText" FontWeight="SemiBold" TextWrapping="Wrap"/></StackPanel>
+                        <StackPanel Grid.Row="0" Grid.Column="4" Spacing="3"><TextBlock Text="Счёт" FontSize="12"/><TextBlock x:Name="ContractInvoiceText" FontWeight="SemiBold" TextWrapping="Wrap"/></StackPanel>
+                        <StackPanel Grid.Row="0" Grid.Column="5" Spacing="3"><TextBlock Text="Предоплата" FontSize="12"/><TextBlock x:Name="ContractPrepaymentText" FontWeight="SemiBold" TextWrapping="Wrap"/></StackPanel>
+                        <StackPanel Grid.Row="1" Grid.Column="1" Spacing="3"><TextBlock Text="Оплата" FontSize="12"/><TextBlock x:Name="ContractPaymentText" FontWeight="SemiBold" TextWrapping="Wrap"/></StackPanel>
+                        <StackPanel Grid.Row="1" Grid.Column="2" Spacing="3"><TextBlock Text="Бух. закрыт" FontSize="12"/><TextBlock x:Name="ContractPaymentFundedFlagText" FontWeight="SemiBold" TextWrapping="Wrap"/></StackPanel>
+                        <StackPanel Grid.Row="1" Grid.Column="3" Spacing="3"><TextBlock Text="Бух. закрытие" FontSize="12"/><TextBlock x:Name="ContractPaymentFundedText" FontWeight="SemiBold" TextWrapping="Wrap"/></StackPanel>
+                    <StackPanel Grid.Row="1" Grid.Column="4" Grid.ColumnSpan="2" Spacing="3"><TextBlock Text="Примечание к оплате" FontSize="12"/><TextBlock x:Name="ContractPaymentDescriptionText" FontWeight="SemiBold" TextWrapping="Wrap"/></StackPanel>
+                    </Grid>
+            </Border>
+
             <Grid HorizontalAlignment="Stretch" ColumnSpacing="6">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="*" />
@@ -193,7 +208,7 @@
                 </Grid.ColumnDefinitions>
 
                 <StackPanel Spacing="6">
-                    <Grid ColumnSpacing="8">
+                    <Grid x:Name="PrepaymentTextRow" ColumnSpacing="8">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="135" />
                             <ColumnDefinition Width="*" />
@@ -201,7 +216,7 @@
                         <TextBlock Text="Предоплата" Foreground="{StaticResource ShellSecondaryTextBrush}" />
                         <TextBlock x:Name="PrepaymentText" Grid.Column="1" FontWeight="SemiBold" TextWrapping="Wrap" />
                     </Grid>
-                    <Grid ColumnSpacing="8">
+                    <Grid x:Name="PaymentTextRow" ColumnSpacing="8">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="135" />
                             <ColumnDefinition Width="*" />
@@ -209,7 +224,7 @@
                         <TextBlock Text="Оплата" Foreground="{StaticResource ShellSecondaryTextBrush}" />
                         <TextBlock x:Name="PaymentText" Grid.Column="1" FontWeight="SemiBold" TextWrapping="Wrap" />
                     </Grid>
-                    <Grid ColumnSpacing="8">
+                    <Grid x:Name="InvoiceTextRow" ColumnSpacing="8">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="135" />
                             <ColumnDefinition Width="*" />
@@ -220,7 +235,7 @@
                 </StackPanel>
 
                 <StackPanel Grid.Column="1" Spacing="6">
-                    <Grid ColumnSpacing="8">
+                    <Grid x:Name="FundedTextRow" ColumnSpacing="8">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="135" />
                             <ColumnDefinition Width="*" />
@@ -266,7 +281,7 @@
 
         <Grid
             Grid.Row="2"
-            RowSpacing="12">
+            RowSpacing="0">
             <Grid.RowDefinitions>
                 <RowDefinition Height="Auto" />
                 <RowDefinition Height="Auto" />
@@ -317,7 +332,7 @@
                 </Grid>
             </Border>
 
-            <Border
+            <Border x:Name="StagePaymentPanel" Margin="0,12,0,0"
                 Grid.Row="1"
                 Padding="10,8,10,10"
                 Background="{StaticResource ShellAccentPanelBackgroundAltBrush}"
@@ -345,14 +360,7 @@
                         <TextBlock FontSize="12" Text="Режим оплаты" />
                         <TextBlock x:Name="PaymentDeadlineKindText" FontWeight="SemiBold" TextWrapping="Wrap" />
                     </StackPanel>
-                    <StackPanel Grid.Column="2" Spacing="4">
-                        <TextBlock FontSize="12" Text="Сумма" />
-                        <TextBlock
-                            x:Name="StageCostText"
-                            FontWeight="SemiBold"
-                            Foreground="{StaticResource ShellAccentBrush}"
-                            TextWrapping="Wrap" />
-                    </StackPanel>
+
                     <StackPanel Grid.Column="3" Spacing="4">
                         <TextBlock FontSize="12" Text="Дней" />
                         <TextBlock x:Name="PaymentDurationText" FontWeight="SemiBold" TextWrapping="Wrap" />
@@ -366,6 +374,7 @@
 
             <Border
                 Grid.Row="2"
+                Margin="0,12,0,0"
                 Padding="10,8,10,10"
                 Background="{StaticResource ShellMutedPanelBackgroundBrush}"
                 BorderBrush="{StaticResource ShellPanelBorderBrush}"
@@ -411,6 +420,7 @@
 
             <Grid
                 Grid.Row="3"
+                Margin="0,12,0,0"
                 ColumnSpacing="14"
                 RowSpacing="8">
                 <Grid.ColumnDefinitions>

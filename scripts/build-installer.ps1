@@ -1,7 +1,7 @@
 param(
     [string]$Configuration = "Release",
     [string]$RuntimeIdentifier = "win-x64",
-    [string]$Version = "1.1.3",
+    [string]$Version = "1.2.0",
     [string]$FnsApiKey = $env:CBS_FNS_KEY,
     [string]$InnoSetupCompiler = ""
 )

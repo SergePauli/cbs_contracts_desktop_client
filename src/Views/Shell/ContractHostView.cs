@@ -1,4 +1,4 @@
-// Hosts the Contracts table and the shared contract detail footer without edit-dialog workflow.
+﻿// Hosts the Contracts table and the shared contract detail footer without edit-dialog workflow.
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -864,9 +864,9 @@ namespace CbsContractsDesktopClient.Views.Shell
 
             await ShowStageWorkflowDialogAsync(dialog, async () =>
             {
-                var stagePayload = dialog.BuildPayload();
-                var hasStageChanges = HasUpdatePayloadChanges(stagePayload);
-                var hasContractChanges = dialog.HasContractExternalNumberChanges();
+                var stagePayloads = dialog.BuildStagePayloads().Where(HasUpdatePayloadChanges).ToList();
+                var hasStageChanges = stagePayloads.Count > 0;
+                var hasContractChanges = dialog.HasContractChanges();
                 if (!hasStageChanges && !hasContractChanges)
                 {
                     return null;
@@ -874,17 +874,18 @@ namespace CbsContractsDesktopClient.Views.Shell
 
                 if (hasStageChanges)
                 {
-                    await _modelMutationService.UpdateAsync(StageModel, stagePayload);
+                    foreach (var stagePayload in stagePayloads)
+                        await _modelMutationService.UpdateAsync(StageModel, stagePayload);
                 }
 
                 if (hasContractChanges)
                 {
                     await _modelMutationService.UpdateAsync(
                         ContractModel,
-                        dialog.BuildContractExternalNumberPayload());
+                        dialog.BuildContractPayload());
                 }
 
-                if (hasStageChanges)
+                if (hasStageChanges || hasContractChanges)
                 {
                     await SaveAuditEntriesAsync(dialog.PendingAuditEntries);
                 }
@@ -942,6 +943,7 @@ namespace CbsContractsDesktopClient.Views.Shell
                 Values = new Dictionary<string, JsonElement>
                 {
                     ["year"] = JsonSerializer.SerializeToElement(DateTime.Now.Year),
+                    ["stage_payment"] = JsonSerializer.SerializeToElement(false),
                     ["contract_responsibles"] = JsonSerializer.SerializeToElement(Array.Empty<object>())
                 }
             };

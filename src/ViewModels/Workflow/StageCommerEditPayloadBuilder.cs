@@ -9,13 +9,11 @@ namespace CbsContractsDesktopClient.ViewModels.Workflow
         long Id,
         string? ListKey,
         long? StatusId,
+        PaymentEditState Payment,
         string? DeadlineKind,
         DateTimeOffset? DeadlineAt,
         DateTimeOffset? StartAt,
-        string? PaymentDeadlineKind,
-        DateTimeOffset? PaymentDeadlineAt,
         int? Duration,
-        int? PaymentDuration,
         DateTimeOffset? ClosedAt,
         IReadOnlyCollection<long> SelectedTaskKindIds,
         string? Comment,
@@ -54,11 +52,14 @@ namespace CbsContractsDesktopClient.ViewModels.Workflow
             AppendChangedDate(request, "deadline_at", state.Original.DeadlineAt, state.DeadlineAt);
             AppendChangedDate(request, "start_at", state.Original.StartAt, state.StartAt);
             AppendChangedDecimal(request, "cost", state.Original.Cost, state.Cost);
-            AppendChangedText(request, "payment_deadline_kind", state.Original.PaymentDeadlineKind, state.PaymentDeadlineKind);
-            AppendChangedDate(request, "payment_deadline_at", state.Original.PaymentDeadlineAt, state.PaymentDeadlineAt);
             AppendChangedInt(request, "duration", state.Original.Duration, state.Duration);
-            AppendChangedInt(request, "payment_duration", state.Original.PaymentDuration, state.PaymentDuration);
             AppendChangedDate(request, "closed_at", state.Original.ClosedAt, state.ClosedAt);
+
+            var payment = PaymentEditPayloadBuilder.Build(state.Payment);
+            if (payment.Count > 0)
+            {
+                request["payment_attributes"] = payment;
+            }
 
             var tasksDelta = BuildTaskAttributesDelta(state, selectedTaskKindIds);
             if (tasksDelta.Count > 0)
@@ -104,11 +105,14 @@ namespace CbsContractsDesktopClient.ViewModels.Workflow
             AppendChangedText(request, sourceRow, "deadline_kind", input.DeadlineKind);
             AppendChangedDate(request, sourceRow, "deadline_at", input.DeadlineAt);
             AppendChangedDate(request, sourceRow, "start_at", input.StartAt);
-            AppendChangedText(request, sourceRow, "payment_deadline_kind", input.PaymentDeadlineKind);
-            AppendChangedDate(request, sourceRow, "payment_deadline_at", input.PaymentDeadlineAt);
             AppendChangedInt(request, sourceRow, "duration", input.Duration);
-            AppendChangedInt(request, sourceRow, "payment_duration", input.PaymentDuration);
             AppendChangedDate(request, sourceRow, "closed_at", input.ClosedAt);
+
+            var payment = PaymentEditPayloadBuilder.Build(input.Payment);
+            if (payment.Count > 0)
+            {
+                request["payment_attributes"] = payment;
+            }
 
             var tasksDelta = BuildTaskAttributesDelta(sourceRow, input.SelectedTaskKindIds);
             if (tasksDelta.Count > 0)

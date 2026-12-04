@@ -12,6 +12,201 @@
 - YrestAPI grouped filters use an `or` array whose entries contain `and` groups. Filters placed alongside `or` apply to the complete grouped expression.
 - Excel export uses one `api/count` followed by `api/index` batches of up to 1000 rows, with a fixed copy of the current filters and sorts. It does not call mutation endpoints. See [Table Excel Export](Table-Excel-Export.md).
 
+## Payment API contract for release 1.2.0
+
+Target contract documented on 25 October 2026 from
+[payment_changes.md](../payment_changes.md) and user clarifications in
+[the release plan](Release-1.2.0-Payment-Plan.md). This section does not claim
+that migration is implemented. The matrix covers payment-related fields only;
+unrelated pre-existing Contract/Stage fields retain their existing contract.
+
+### Read preset matrix
+
+| Model / preset | Payment-related fields | Preset boundary |
+| --- | --- | --- |
+| `Contract.stage` | Required boolean `stage_payment`; `payment`: `Payment.edit` or null | Funding summary is not specified here; do not require it |
+| `Contract.list` | Inherits `stage`; top-level `is_funded`, `funded_at` summaries | Do not assume stages are loaded |
+| `Contract.edit` | Inherits `list`; `stages[]` uses updated `Stage.card` with `payment` | Nested payments use `Payment.edit` |
+| `Stage.list` | `payment`: `Payment.edit` or null; `contract`: `Contract.stage` with its mode/payment | No flat financial fields; no requirement for Contract funding summary |
+| `Stage.card` | `payment`: `Payment.edit` or null; also used inside `Contract.edit.stages[]` | No flat financial fields; do not assume an undocumented nested contract |
+| `Payment.item` | `id` only | Other Payment fields absent |
+| `Payment.edit` | `id`, financial fields below, `list_key` | Owner and service timestamps absent |
+| `Payment.card` | All `edit` fields plus `payable_type`, `payable_id`, `created_at`, `updated_at` | No expanded `payable` |
+| `Payment.list` | Same as `card` | No expanded `payable` |
+
+An omitted field outside a preset is not an explicit null. For included fields,
+distinguish missing, null and invalid type; do not silently supply defaults.
+`payment = null` means no record; `payment.payment_at = null` does not.
+
+### Payment field matrix
+
+| Field | Type / meaning | Nullability / requirement |
+| --- | --- | --- |
+| `id` | bigint, Payment identity | Required for existing records |
+| `payment_at` | date, actual payment | Explicitly nullable, not required to create Payment |
+| `prepayment_at` | date, prepayment | Same nullability/default as the corresponding pre-decomposition Stage field |
+| `invoice_at` | date, invoice | Same nullability/default as the corresponding pre-decomposition Stage field |
+| `payment_deadline_kind` | int with `localize: true`; keys `c_plan`, `c_days`, `w_days` | Same enum representation, mapping, nullability/default as the former Stage field |
+| `payment_duration` | int, payment days | Same nullability/default as the former Stage field; zero is not null |
+| `payment_deadline_at` | date, payment deadline | Same nullability/default as the corresponding pre-decomposition Stage field |
+| `is_funded` | bool, accounting closure | Required boolean; explicitly send it on creation, including false. Omission produced null in live creation tests; null violates the client contract |
+| `funded_at` | date, accounting closure date | Same nullability/default as the former Stage field; relation to flag is a separate business rule |
+| `description` | string, payment note | Use the analogous Stage nullable/default contract; separate from owner comments |
+| `list_key` | UUID, list/logging identity | Preserve if present; use the analogous Stage identity/default convention |
+| `payable_type`, `payable_id` | string (`Contract`/`Stage`), bigint | Owner identity in `card/list`, absent from nested `edit` |
+| `created_at`, `updated_at` | datetime | Service timestamps in `card/list`, not user input |
+
+User clarification: formats and nullable/default rules follow the corresponding Stage
+fields before decomposition; those columns still exist in the database. Use that
+schema as the reference rather than inventing new rules. The stricter is_funded
+validation above/below remains required by the normalized client contract.
+
+### Ownership and validation
+
+Implementation status for step 1.2: `ContractEditState.FromRow` consumes
+`Contract.edit` (including its summary and `stages` array), not `Contract.stage`.
+The edit graph passes `stage_payment` explicitly to `StageEditState.FromRow`
+for `Stage.card` rows nested in that contract. `PaymentEditStateSnapshot.Read`
+reads only `Payment.edit` fields and does not require owner/service fields from
+`Payment.card`. Snapshots retain the payment identity, note and nullable dates.
+Step 1.3 adds a separate `PaymentEditState` to each owner, with immutable original
+values, change tracking and restoration. Stage no longer duplicates financial
+fields in its state/snapshot. `ContractEditState.GetPayment(stage)` selects the
+active editor by `stage_payment`; it does not copy Contract payment into Stage.
+An absent Payment has an empty editor baseline with no id; this is not a persisted
+record and does not relax validation of API responses.
+
+- `stage_payment` is non-nullable, default `false` for creation. Select the owner
+  by this field, independently of stage count: `false` uses Contract payment and
+  forbids Stage payments; `true` uses Stage payments and forbids Contract payment.
+- Payment ownership is 1:1, enforced by `(payable_type, payable_id)` uniqueness.
+- Contract funding summaries remain top-level read-only API values. Do not
+  recalculate or normalize them in the client. With common payment they come
+  from the Contract payment; with stage payment `is_funded` aggregates stage
+  closure flags and `funded_at` is the maximum available closure date, or null.
+- User clarification after database normalization supersedes the older source's
+  permissive null cases: `Contract.is_funded = null` is allowed only when
+  `stage_payment = true` and displayed as partially closed. With `false`, null
+  violates the contract even if Payment is absent. `Payment.is_funded = null`
+  violates the contract in either mode.
+- Validate only fields included in the loaded preset. Throw at the read-to-state
+  boundary with model/id, preset or field path, offending value, expected rule
+  and relevant `stage_payment`; never coerce invalid null to false.
+
+### Stage migration
+
+| Removed Stage field | New stage-payment path |
+| --- | --- |
+| `payment_at` | `payment.payment_at` |
+| `prepayment_at` | `payment.prepayment_at` |
+| `invoice_at` | `payment.invoice_at` |
+| `payment_deadline_kind` | `payment.payment_deadline_kind` |
+| `payment_duration` | `payment.payment_duration` |
+| `payment_deadline_at` | `payment.payment_deadline_at` |
+| `is_funded` | `payment.is_funded` |
+| `funded_at` | `payment.funded_at` |
+
+For common payment use the owning Contract's payment, not copied Stage values.
+Do not fall back to removed fields. Stage `deadline_kind`, `duration`, `start_at`,
+`deadline_at` remain execution fields, even when derived from a payment date.
+
+### Mutation matrix
+
+| Operation | Explicit write shape |
+| --- | --- |
+| Contract-owned Payment create/update | `Contract.payment_attributes` |
+| Stage-owned Payment create/update | `Stage.payment_attributes` |
+| New stage inside Contract creation/edit | `Contract.stages_attributes[].payment_attributes`, only in stage-payment mode |
+| Existing stage update in Contract editor | Separate Stage mutation with its `payment_attributes` |
+| Owner update without Payment changes | Omit `payment_attributes` |
+| Mode change with reassignment/deletion | Separate confirmed operation; API request contract pending |
+
+- Use `ModelMutationService` and explicit builders. Query endpoints remain read-only.
+- Existing owner payload: owner `id`, source `list_key` if present, changed owner
+  fields and intentional nested attributes only.
+- Existing Payment nested payload: Payment `id`, source `list_key` if present,
+  changed input fields only; allowed clears are explicit null.
+- New Payment does not require `payment_at`; do not fabricate an `id`.
+  Use the analogous pre-decomposition Stage defaults/key conventions.
+- Never send read object `payment`, expanded `payable`, service timestamps,
+  Contract funding summaries or removed flat Stage financial fields as payment updates.
+  Ordinary financial edits do not reassign ownership.
+- `description` is separate from `comments_attributes`.
+- Mutation responses are acknowledgements/new identities; reload full state via query API.
+
+Step 1.4 implementation:
+
+- `EditStates/PaymentEditPayloadBuilder.Build` returns only the contents of
+  `payment_attributes`, or an empty dictionary when no user values changed.
+  Dates use the existing invariant Rails date formatter and compare by calendar day.
+- A new absent-payment editor allocates a stable UUID `list_key` once, following
+  the existing new-Stage convention. That key is serialized only when financial
+  values actually change; opening/restoring an empty editor creates no API record.
+  Existing Payment retains its source id/key; unchanged fields are omitted and
+  explicit clears remain null. No payable linkage or service fields are serialized.
+- Creating a nonempty new Payment always includes the editor's `is_funded` value,
+  including false. The API does not supply a false default: initial creation tests
+  without this parameter returned null. This is an explicit required create field,
+  not a read-time replacement for invalid API data. Existing updates still omit
+  an unchanged flag; an untouched empty editor still produces no Payment payload.
+- `StageFinEditPayloadInput` and `StageCommerEditPayloadInput` carry the Payment
+  edit state instead of duplicated flat financial input fields. Both Stage builders
+  use the shared nested builder; Stage execution fields/comments remain on Stage.
+- `ContractCommerEditPayloadBuilder` includes common payment on Contract, or payment
+  of new stages under `stages_attributes[].payment_attributes` in stage-payment mode.
+  Existing Stage updates remain separate mutations. Creating Contract explicitly
+  includes `stage_payment` (false by default); ordinary updates never switch that mode.
+- `ContractEditState.BuildFinancialPayload` contains changed external number,
+  common payment fields and an optional comment through `comments_attributes`,
+  in addition to owner identity. Financial comments belong to Contract when
+  `stage_payment=false`, and to the selected Stage when `true`; Enter uses the
+  existing owner-specific comment workflow, Save uses the owner payload builder.
+  The financial dialog
+  delegates serialization and its hosts save Contract changes even when no Stage
+  fields changed. Contract summaries are never included in updates.
+- Serializing incompatible-owner payment edits or switching a persisted mode via
+  ordinary Contract builders throws. The separate confirmed reassignment/deletion
+  operation remains a later step and has no guessed mutation parameters here.
+- The existing Stage mutation guard also rejects read-model key `payment`;
+  `payment_attributes` remains allowed.
+- Layout changes, calendar recalculation migration and mode-switch UI remain
+  subsequent release steps. Step 1.4 does not claim those scenarios are complete.
+
+### Enum, date and nullable/default compatibility
+
+Live mutation verification on 27 October 2026 (development API): all nine
+financial fields were changed through the owner builders and `ModelMutationService`
+for Contract 6370 / Payment 6279 and Stage 6396 (Contract 6371) / Payment 6280.
+Both Contract.edit responses matched the submitted values. Original values,
+including nulls, were restored using the same delta builders and verified by
+another read; Payment ids/list keys were preserved. This verifies existing-record
+updates and restoration.
+
+Creation was additionally verified with temporary Contract 6374 / Payment 6288
+(common payment) and Contract 6375 / Payment 6289 (stage payment). Both saved
+invoice/terms/note with payment_at and prepayment_at null and is_funded false.
+The contracts were deleted in finally and query reads confirmed removal of their
+stages and payments. Mode reassignment remains outside this verification.
+
+User confirmation on 25 October 2026: Payment fields retain the enum/date
+formats and nullable/default rules of the corresponding Stage fields before
+decomposition. The original Stage columns still exist in the database and are
+the schema reference; their continued existence does not authorize reading or
+writing removed flat fields through the new API.
+
+Retain the existing enum keys `c_plan`, `c_days`, `w_days`, their existing
+mapping/localization behavior, and the established date parsing/serialization.
+`AppFormatters.FormatDate` emits invariant `ddd MMM dd yyyy`, for example
+`Sun Oct 25 2026`. Payment dates have calendar-date semantics: do not shift
+the day through timezone conversion. Service timestamps remain datetime.
+
+Use the pre-decomposition Stage schema/default conventions when implementing
+creation and determining nullable user-input fields. No new API-format
+confirmation is required for these migrated fields. Do not invent numeric enum
+mappings or additional accepted formats. Existing Stage columns are a reference,
+not a fallback data source. Explicit normalized `is_funded` requirements in this
+section take precedence over permissive historical data handling.
+
 ## Create and update requests
 
 - Employee create/update payloads trim email contact values and lowercase them with `ToLowerInvariant()` before serialization into `person_attributes.person_contacts_attributes[].contact_attributes.value`. Other contact types retain their case. Existing contacts are still compared without case sensitivity, so a case-only difference does not create/delete a contact.

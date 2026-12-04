@@ -1,4 +1,4 @@
-using CbsContractsDesktopClient.Models.Shell;
+﻿using CbsContractsDesktopClient.Models.Shell;
 using CbsContractsDesktopClient.Models.Table;
 using CbsContractsDesktopClient.Services;
 using CbsContractsDesktopClient.Services.References;
@@ -10,6 +10,7 @@ using CbsContractsDesktopClient.Views.Controls;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Documents;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using Pauli.WinUiKit.Controls;
@@ -22,22 +23,22 @@ namespace CbsContractsDesktopClient.Views.Functional;
 
 public sealed class StageFinEditDialog : AppEditDialog
 {
+    private PaymentEditState Payment =>
+        (_contract ?? throw new InvalidOperationException("Payment display requires a contract edit state.")).GetPayment(_stage);
+
     private StageEditState _stage;
     private ContractEditState? _contract;
     private readonly IHolidayRecalculationService _holidayRecalculationService;
     private readonly ContractCommentWorkflow _commentWorkflow;
+    private readonly ContractWorkflowStore _workflowStore;
     private StageEditDialogNavigationState? _navigationState;
     private readonly Func<StageEditDialogNavigationDirection, Task<StageEditDialogNavigationResult?>>? _navigateAsync;
     private readonly int? _profileId;
-    private DateTimeOffset? _startAt;
-    private DateTimeOffset? _deadlineAt;
-    private DateTimeOffset? _paymentDeadlineAt;
     private readonly StageFinEditView _view = new();
     private readonly CancellationTokenSource _lifetimeCts = new();
     private IReadOnlyList<HolidayCalendarDay> _holidays = [];
     private bool _isApplyingBusinessLogic;
     private bool _businessLogicHandlersAttached;
-    private bool _isFunded;
 
     public StageFinEditDialog(
         StageEditState stage,
@@ -57,7 +58,7 @@ public sealed class StageFinEditDialog : AppEditDialog
         _navigateAsync = navigateAsync;
         _holidayRecalculationService = App.Services.GetRequiredService<IHolidayRecalculationService>();
         _commentWorkflow = App.Services.GetRequiredService<ContractCommentWorkflow>();
-        _isFunded = stage.IsFunded;
+        _workflowStore = App.Services.GetRequiredService<ContractWorkflowStore>();
         _view.PreviousButton.Click += StageNavigationButton_Click;
         _view.NextButton.Click += StageNavigationButton_Click;
         Resources["ContentDialogMinWidth"] = 670d;
@@ -71,27 +72,34 @@ public sealed class StageFinEditDialog : AppEditDialog
 
     public long Id => _stage.Id;
 
-    public IReadOnlyList<PendingAuditEntry> PendingAuditEntries => _stage.PendingAuditEntries;
+    public IReadOnlyList<PendingAuditEntry> PendingAuditEntries => _workflowStore.ContractStageEditStates
+        .SelectMany(stage => stage.PendingAuditEntries).Concat(RequireContract().PendingAuditEntries).ToList();
 
-    public bool HasContractExternalNumberChanges()
+    public bool HasContractChanges()
     {
-        return _contract?.IsExternalNumberChanged(_view.ExternalNumberInput.Text) == true;
+        var contract = _contract
+            ?? throw new InvalidOperationException("Financial editing requires a contract edit state.");
+        return contract.IsExternalNumberChanged(_view.ExternalNumberInput.Text)
+            || (!contract.StagePayment && (contract.Payment.HasChanges || !string.IsNullOrWhiteSpace(_view.CommentInput.Text)));
     }
 
-    public IReadOnlyDictionary<string, object?> BuildContractExternalNumberPayload()
+    public IReadOnlyDictionary<string, object?> BuildContractPayload()
     {
         if (_contract is null)
         {
             throw new InvalidOperationException("Не удалось определить контракт для сохранения внешнего номера.");
         }
 
-        return _contract.BuildExternalNumberPayload(_view.ExternalNumberInput.Text);
+        return _contract.BuildFinancialPayload(_view.ExternalNumberInput.Text,
+            _contract.StagePayment ? null : _view.CommentInput.Text, _profileId);
     }
 
-    public IReadOnlyDictionary<string, object?> BuildPayload()
+    public IReadOnlyList<IReadOnlyDictionary<string, object?>> BuildStagePayloads()
     {
         SyncStageStateFromEditors();
-        return StageFinEditPayloadBuilder.BuildForUpdate(_stage, _view.CommentInput.Text, _profileId);
+        return _workflowStore.ContractStageEditStates
+            .Select(stage => StageFinEditPayloadBuilder.BuildForUpdate(stage, stage.Comment, _profileId))
+            .ToList();
     }
 
     public override bool Validate()
@@ -108,17 +116,16 @@ public sealed class StageFinEditDialog : AppEditDialog
         {
             _holidays = await _holidayRecalculationService.GetHolidayCalendarDaysAsync(_lifetimeCts.Token);
             _lifetimeCts.Token.ThrowIfCancellationRequested();
-            ApplyBusinessLogicAfterPaymentChange(applyStatusTransition: false);
-            ApplyBusinessLogicAfterFundedAtChange();
+            foreach (var editor in new[] { _view.PaymentAtInput, _view.PrepaymentAtInput, _view.FundedAtInput })
+                editor.IsReadOnly = false;
             UpdateCalculatedSummary();
         }
         catch (OperationCanceledException) when (_lifetimeCts.IsCancellationRequested)
         {
         }
-        catch (Exception)
+        catch (Exception ex)
         {
-            _holidays = [];
-            UpdateCalculatedSummary();
+            ShowErrorInfo(ex.Message);
         }
     }
 
@@ -132,6 +139,11 @@ public sealed class StageFinEditDialog : AppEditDialog
     {
         Closed -= StageFinEditDialog_Closed;
         _ = _lifetimeCts.CancelAsync();
+        if (!WasSaved)
+        {
+            foreach (var stage in _workflowStore.ContractStageEditStates) stage.RestoreOriginal();
+            RequireContract().RestoreOriginal();
+        }
     }
 
     private UIElement BuildContent()
@@ -143,7 +155,7 @@ public sealed class StageFinEditDialog : AppEditDialog
 
     private void InitializeStaticView()
     {
-        _view.ContractTitleValue.Text = RequireContract().GetSectionTitle();
+        UpdateContractTitle();
         _view.ContragentValue.Text = FormatSummaryValue(_contract?.ContragentName ?? string.Empty);
         _view.ContractCostValue.Text = FormatSummaryValue(FormatMoney(_contract?.Cost));
         UpdateContractStatusBadge();
@@ -171,6 +183,9 @@ public sealed class StageFinEditDialog : AppEditDialog
 
     private void InitializeEditors()
     {
+        _view.ExternalNumberInput.Text = RequireContract().ExternalNumber ?? string.Empty;
+        foreach (var editor in new[] { _view.PaymentAtInput, _view.PrepaymentAtInput, _view.FundedAtInput })
+            editor.IsReadOnly = true;
         _view.CommentInput.PlaceholderText = _profileId is null
             ? "Комментарий недоступен: не получен profile_id пользователя"
             : "Комментарий";
@@ -240,14 +255,19 @@ public sealed class StageFinEditDialog : AppEditDialog
     {
         UpdateStageSummaryPanel();
         UpdateStageEditors();
-        _view.CommentsBox.Comments = _stage.Id > 0
+        RenderComments();
+    }
+
+    private void RenderComments()
+    {
+        _view.CommentsBox.Comments = RequireContract().StagePayment
             ? _commentWorkflow.ReadStageComments(_stage.Id)
-            : [];
+            : _commentWorkflow.ReadContractComments();
     }
 
     private async void CommentBox_KeyDown(object sender, KeyRoutedEventArgs args)
     {
-        if (args.Key != VirtualKey.Enter || _stage.Id <= 0)
+        if (args.Key != VirtualKey.Enter)
         {
             return;
         }
@@ -261,19 +281,21 @@ public sealed class StageFinEditDialog : AppEditDialog
         _view.CommentInput.IsEnabled = false;
         try
         {
-            var contractId = RequireContract().Id;
+            var contract = RequireContract();
+            var stage = _stage;
+            var contractId = contract.Id;
             if (contractId <= 0)
             {
-                throw new InvalidOperationException("Persisted stage comment requires contract id.");
+                throw new InvalidOperationException("Financial comment requires a persisted contract.");
             }
 
-            var result = await _commentWorkflow.SaveStageCommentAsync(
-                contractId,
-                _stage.Id,
-                _stage.ListKey,
-                _view.CommentInput.Text);
+            if (contract.StagePayment)
+                await _commentWorkflow.SaveStageCommentAsync(contractId, stage.Id, stage.ListKey, _view.CommentInput.Text);
+            else
+                await _commentWorkflow.SaveContractCommentAsync(contractId, contract.ListKey, _view.CommentInput.Text);
             _view.CommentInput.Text = string.Empty;
-            _view.CommentsBox.Comments = result.Comments;
+            if (contract.StagePayment) stage.Comment = string.Empty;
+            RenderComments();
             ShowErrorInfo(string.Empty);
         }
         catch (Exception ex)
@@ -291,7 +313,6 @@ public sealed class StageFinEditDialog : AppEditDialog
         UpdateStageTitle();
         UpdateStageNavigationButtons();
         UpdateStageStatusBadge();
-        _view.PaymentKindValue.Text = FormatSummaryValue(ResolvePaymentDeadlineKindLabel());
         _view.CompletedAtValue.Text = FormatSummaryValue(FormatDisplayDate(_stage.CompletedAt));
         _view.RideOutValue.Text = FormatSummaryValue(FormatFlagDate(_stage.IsRideOut, _stage.RideOutAt));
         _view.SendedValue.Text = FormatSummaryValue(FormatFlagDate(_stage.IsSended, _stage.SendedAt));
@@ -329,10 +350,24 @@ public sealed class StageFinEditDialog : AppEditDialog
         _view.StageTitleAmount.Text = accentText;
     }
 
+    private void UpdateContractTitle()
+    {
+        var contract = RequireContract();
+        _view.ContractTitleValue.Inlines.Clear();
+        _view.ContractTitleValue.Inlines.Add(new Run { Text = contract.GetSectionTitle() });
+        if (contract.StagePayment)
+            _view.ContractTitleValue.Inlines.Add(new Run
+            {
+                Text = " - оплата поэтапная",
+                FontStyle = Windows.UI.Text.FontStyle.Italic,
+                FontWeight = Microsoft.UI.Text.FontWeights.Normal
+            });
+    }
+
     private void UpdateStageNavigationButtons()
     {
         var state = _navigationState ?? new StageEditDialogNavigationState(false, false);
-        var hasNavigation = state.CanPrevious || state.CanNext;
+        var hasNavigation = RequireContract().StagePayment && (state.CanPrevious || state.CanNext);
         _view.PreviousButton.Visibility = hasNavigation ? Visibility.Visible : Visibility.Collapsed;
         _view.NextButton.Visibility = hasNavigation ? Visibility.Visible : Visibility.Collapsed;
         _view.PreviousButton.IsEnabled = state.CanPrevious;
@@ -344,14 +379,11 @@ public sealed class StageFinEditDialog : AppEditDialog
         _isApplyingBusinessLogic = true;
         try
         {
-            _view.ExternalNumberInput.Text = _contract?.ExternalNumber ?? string.Empty;
-            _view.InvoiceAtInput.Date = _stage.InvoiceAt;
-            _view.PrepaymentAtInput.Date = _stage.PrepaymentAt;
-            _view.PaymentAtInput.Date = _stage.PaymentAt;
-            _view.FundedAtInput.Date = _stage.FundedAt;
-            _startAt = _stage.StartAt;
-            _deadlineAt = _stage.DeadlineAt;
-            _paymentDeadlineAt = _stage.PaymentDeadlineAt;
+            _view.InvoiceAtInput.Date = Payment.InvoiceAt;
+            _view.PrepaymentAtInput.Date = Payment.PrepaymentAt;
+            _view.PaymentAtInput.Date = Payment.PaymentAt;
+            _view.FundedAtInput.Date = Payment.FundedAt;
+            _view.CommentInput.Text = RequireContract().StagePayment ? _stage.Comment : string.Empty;
         }
         finally
         {
@@ -359,8 +391,6 @@ public sealed class StageFinEditDialog : AppEditDialog
         }
 
         UpdateCalculatedSummary();
-        ApplyBusinessLogicAfterPaymentChange(applyStatusTransition: false);
-        ApplyBusinessLogicAfterFundedAtChange();
     }
 
     private static string FormatSummaryValue(string value)
@@ -383,6 +413,8 @@ public sealed class StageFinEditDialog : AppEditDialog
                 return;
             }
 
+            SyncStageStateFromEditors();
+
             var result = await _navigateAsync(direction);
             if (result is null)
             {
@@ -402,14 +434,13 @@ public sealed class StageFinEditDialog : AppEditDialog
         var oldStage = _stage;
         var oldContract = _contract;
         var oldNavigationState = _navigationState;
-        var oldIsFunded = _isFunded;
 
         try
         {
             _stage = result.Stage;
             _contract = result.Contract;
             _navigationState = result.NavigationState;
-            _isFunded = _stage.IsFunded;
+            UpdateContractTitle();
             RenderStageContent();
         }
         catch
@@ -417,7 +448,7 @@ public sealed class StageFinEditDialog : AppEditDialog
             _stage = oldStage;
             _contract = oldContract;
             _navigationState = oldNavigationState;
-            _isFunded = oldIsFunded;
+            UpdateContractTitle();
             RenderStageContent();
             throw;
         }
@@ -433,212 +464,89 @@ public sealed class StageFinEditDialog : AppEditDialog
 
     private void AttachBusinessLogicHandlers()
     {
-        if (_businessLogicHandlersAttached)
-        {
-            return;
-        }
-
+        if (_businessLogicHandlersAttached) return;
         _businessLogicHandlersAttached = true;
-        _view.PrepaymentAtInput.DateChanged += PrepaymentAtInput_DateChanged;
-        _view.PaymentAtInput.DateChanged += PaymentAtInput_DateChanged;
-        _view.FundedAtInput.DateChanged += FundedAtInput_DateChanged;
-    }
-
-    private void PrepaymentAtInput_DateChanged(object? sender, EventArgs args)
-    {
-        var changes = ApplyBusinessLogicAfterPaymentChange(applyStatusTransition: true);
-        if (changes.StatusChanged || changes.StartAtChanged || changes.DeadlineAtChanged)
+        _view.InvoiceAtInput.DateChanged += (_, _) =>
         {
-            _stage.SetAutomationCauseAudit(
-                "prepayment_at",
-                BuildPaymentAutomationDetail("предоплаты", changes),
-                FormatDisplayDate(_stage.Original.PrepaymentAt),
-                FormatDisplayDate(_view.PrepaymentAtInput.Date));
-        }
-    }
-
-    private void PaymentAtInput_DateChanged(object? sender, EventArgs args)
-    {
-        var changes = ApplyBusinessLogicAfterPaymentChange(applyStatusTransition: true);
-        if (changes.StatusChanged || changes.StartAtChanged || changes.DeadlineAtChanged)
-        {
-            _stage.SetAutomationCauseAudit(
-                "payment_at",
-                BuildPaymentAutomationDetail("оплаты", changes),
-                FormatDisplayDate(_stage.Original.PaymentAt),
-                FormatDisplayDate(_view.PaymentAtInput.Date));
-        }
-    }
-
-    private void FundedAtInput_DateChanged(object? sender, EventArgs args)
-    {
-        if (ApplyBusinessLogicAfterFundedAtChange())
-        {
-            _stage.SetAutomationCauseAudit(
-                "funded_at",
-                "Изменение даты бухгалтерского закрытия запустило автоматический пересчёт срока оплаты этапа",
-                FormatDisplayDate(_stage.Original.FundedAt),
-                FormatDisplayDate(_view.FundedAtInput.Date));
-        }
-    }
-
-    private static string BuildPaymentAutomationDetail(
-        string sourceName,
-        (bool StatusChanged, bool StartAtChanged, bool DeadlineAtChanged) changes)
-    {
-        var changedFields = new List<string>(3);
-        if (changes.StatusChanged)
-        {
-            changedFields.Add("статуса");
-        }
-
-        if (changes.StartAtChanged)
-        {
-            changedFields.Add("даты начала");
-        }
-
-        if (changes.DeadlineAtChanged)
-        {
-            changedFields.Add("срока завершения");
-        }
-
-        var changedFieldsText = changedFields.Count switch
-        {
-            1 => changedFields[0],
-            2 => $"{changedFields[0]} и {changedFields[1]}",
-            _ => $"{changedFields[0]}, {changedFields[1]} и {changedFields[2]}"
+            if (!_isApplyingBusinessLogic) Payment.InvoiceAt = _view.InvoiceAtInput.Date;
         };
-        return $"Изменение даты {sourceName} запустило автоматическое изменение {changedFieldsText} этапа";
-    }
-
-    private (bool StatusChanged, bool StartAtChanged, bool DeadlineAtChanged) ApplyBusinessLogicAfterPaymentChange(
-        bool applyStatusTransition)
-    {
-        if (_isApplyingBusinessLogic)
+        _view.PaymentAtInput.DateChanged += (_, _) => ApplyPaymentDateChange("payment_at");
+        _view.PrepaymentAtInput.DateChanged += (_, _) => ApplyPaymentDateChange("prepayment_at");
+        _view.FundedAtInput.DateChanged += (_, _) =>
         {
-            return (false, false, false);
-        }
-
-        _isApplyingBusinessLogic = true;
-        try
-        {
-            var statusChanged = false;
-            if (applyStatusTransition)
+            if (_isApplyingBusinessLogic) return;
+            Payment.FundedAt = _view.FundedAtInput.Date;
+            var restored = Payment.FundedAt?.Date == Payment.Original.FundedAt?.Date;
+            Payment.IsFunded = restored ? Payment.Original.IsFunded : Payment.FundedAt is not null;
+            if (restored)
+                Payment.PaymentDeadlineAt = Payment.Original.PaymentDeadlineAt;
+            else if (!StageDeadlineBusinessRules.IsPaymentDeadlineManualMode(Payment.PaymentDeadlineKind))
+                Payment.PaymentDeadlineAt = StageDeadlineBusinessRules.CalculatePaymentDeadline(
+                    Payment.PaymentDeadlineKind, Payment.FundedAt, Payment.PaymentDuration, _holidays);
+            var detail = "Изменение даты бухгалтерского закрытия вызвало пересчёт срока оплаты";
+            var before = FormatDisplayDate(Payment.Original.FundedAt);
+            var after = FormatDisplayDate(Payment.FundedAt);
+            var changed = Payment.PaymentDeadlineAt?.Date != Payment.Original.PaymentDeadlineAt?.Date;
+            if (RequireContract().StagePayment)
             {
-                statusChanged = _stage.ApplyInProgressAfterPayment(
-                    _view.PaymentAtInput.Date,
-                    _view.PrepaymentAtInput.Date);
-                UpdateStageStatusBadge();
+                _stage.RemoveAutomationCauseAudit("funded_at");
+                if (changed) _stage.SetAutomationCauseAudit("funded_at", detail, before, after);
             }
-
-            var deadlineChanges = ApplyDeadlineFromPaymentBusinessLogic();
+            else
+            {
+                RequireContract().RemoveAutomationCauseAudit("funded_at");
+                if (changed) RequireContract().SetAutomationCauseAudit("funded_at", detail, before, after);
+            }
             UpdateCalculatedSummary();
-            return (statusChanged, deadlineChanges.StartAtChanged, deadlineChanges.DeadlineAtChanged);
-        }
-        finally
-        {
-            _isApplyingBusinessLogic = false;
-        }
+        };
     }
 
-    private bool ApplyBusinessLogicAfterFundedAtChange()
+    private IEnumerable<StageEditState> PaymentStages => RequireContract().StagePayment
+        ? new[] { _stage }
+        : _workflowStore.ContractStageEditStates;
+
+    private void ApplyPaymentDateChange(string field)
     {
-        if (_isApplyingBusinessLogic)
+        if (_isApplyingBusinessLogic) return;
+        Payment.PaymentAt = _view.PaymentAtInput.Date;
+        Payment.PrepaymentAt = _view.PrepaymentAtInput.Date;
+        foreach (var stage in PaymentStages)
         {
-            return false;
+            if (!StageDeadlineBusinessRules.IsPaymentBasedDeadlineMode(stage.DeadlineKind)) continue;
+            stage.UpdatePaymentDependencies(Payment, _holidays);
+            stage.RemoveAutomationCauseAudit("payment_at");
+            stage.RemoveAutomationCauseAudit("prepayment_at");
+            if (stage.HasStatusChanges || stage.HasDeadlineRuleChanges)
+                stage.SetAutomationCauseAudit(field,
+                    "Изменение оплаты вызвало пересчёт начала, срока или статуса предоплатного этапа",
+                    FormatDisplayDate(Payment.Original.PrepaymentAt ?? Payment.Original.PaymentAt),
+                    FormatDisplayDate(Payment.BaseDate));
         }
-
-        _isApplyingBusinessLogic = true;
-        try
-        {
-            _isFunded = _view.FundedAtInput.Date is not null;
-            var deadlineChanged = ApplyPaymentDeadlineBusinessLogic();
-            UpdateCalculatedSummary();
-            return deadlineChanged;
-        }
-        finally
-        {
-            _isApplyingBusinessLogic = false;
-        }
-    }
-
-    private (bool StartAtChanged, bool DeadlineAtChanged) ApplyDeadlineFromPaymentBusinessLogic()
-    {
-        var calculation = StageDeadlineBusinessRules.CalculatePaymentBasedStageDeadline(
-            _stage.DeadlineKind,
-            _view.PaymentAtInput.Date,
-            _view.PrepaymentAtInput.Date,
-            _stage.Duration,
-            _holidays);
-        if (calculation is null)
-        {
-            return (false, false);
-        }
-
-        var previousStartAt = _startAt;
-        var previousDeadlineAt = _deadlineAt;
-        _startAt = calculation.StartAt;
-        _deadlineAt = calculation.DeadlineAt;
-        return (
-            !SameDate(previousStartAt, _startAt),
-            !SameDate(previousDeadlineAt, _deadlineAt));
-    }
-
-    private bool ApplyPaymentDeadlineBusinessLogic()
-    {
-        var paymentDeadline = StageDeadlineBusinessRules.CalculatePaymentDeadline(
-            _stage.PaymentDeadlineKind,
-            _view.FundedAtInput.Date,
-            _stage.PaymentDuration,
-            _holidays);
-        if (paymentDeadline is null)
-        {
-            return false;
-        }
-
-        var previousDeadline = _paymentDeadlineAt;
-        _paymentDeadlineAt = paymentDeadline;
-        return !SameDate(previousDeadline, paymentDeadline);
+        UpdateStageStatusBadge();
+        UpdateCalculatedSummary();
     }
 
     private void UpdateCalculatedSummary()
     {
-        _view.StartAtValue.Text = FormatSummaryValue(FormatDisplayDate(_startAt));
-        _view.DeadlineAtValue.Text = FormatSummaryValue(FormatDisplayDate(_deadlineAt));
-        _view.PaymentDeadlineAtValue.Text = FormatSummaryValue(FormatDisplayDate(_paymentDeadlineAt));
+        _view.StartAtValue.Text = FormatSummaryValue(FormatDisplayDate(_stage.StartAt));
+        _view.DeadlineAtValue.Text = FormatSummaryValue(FormatDisplayDate(_stage.DeadlineAt));
+        _view.RenderPaymentSummary(RequireContract().StagePayment,
+            FormatSummaryValue(ResolvePaymentDeadlineKindLabel()),
+            FormatSummaryValue(FormatDisplayDate(Payment.PaymentDeadlineAt)));
     }
 
     private void SyncStageStateFromEditors()
     {
-        _stage.PaymentAt = _view.PaymentAtInput.Date;
-        _stage.PrepaymentAt = _view.PrepaymentAtInput.Date;
-        _stage.ApplyInProgressAfterPayment(_stage.PaymentAt, _stage.PrepaymentAt);
-        _stage.InvoiceAt = _view.InvoiceAtInput.Date;
-        _stage.FundedAt = _view.FundedAtInput.Date;
-        _stage.IsFunded = _isFunded;
-        _stage.StartAt = _startAt;
-        _stage.DeadlineAt = _deadlineAt;
-        _stage.PaymentDeadlineAt = _paymentDeadlineAt;
+        if (RequireContract().StagePayment) _stage.Comment = _view.CommentInput.Text;
     }
-
-    private static bool SameDate(DateTimeOffset? left, DateTimeOffset? right)
-    {
-        if (left is null || right is null)
-        {
-            return left is null && right is null;
-        }
-
-        return left.Value.Date == right.Value.Date;
-    }
-
     private string ResolvePaymentDeadlineKindLabel()
     {
-        var key = _stage.PaymentDeadlineKind;
+        var key = Payment.PaymentDeadlineKind;
         var label = StageContractDeadlineDialogOptions.PaymentDeadlineKindOptions()
             .FirstOrDefault(option => string.Equals(option.Key, key, StringComparison.OrdinalIgnoreCase))
             ?.Label
             ?? "-";
-        var duration = _stage.PaymentDuration;
+        var duration = Payment.PaymentDuration;
         if (duration is int days
             && !string.IsNullOrWhiteSpace(key)
             && !string.Equals(key, "c_plan", StringComparison.OrdinalIgnoreCase))

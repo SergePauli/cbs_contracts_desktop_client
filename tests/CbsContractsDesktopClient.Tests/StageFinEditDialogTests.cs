@@ -35,7 +35,7 @@ public sealed class StageFinEditDialogTests
         var xaml = File.ReadAllText(ViewPath);
 
         Assert.Contains("public sealed class StageFinEditDialog : AppEditDialog", code);
-        Assert.Contains("_view.ContractTitleValue.Text = RequireContract().GetSectionTitle();", code);
+        Assert.Contains("_view.ContractTitleValue.Inlines.Add(new Run { Text = contract.GetSectionTitle() });", code);
         Assert.Contains("x:Name=\"ContractTitleText\"", xaml);
         Assert.Contains("x:Name=\"StageTitleText\"", xaml);
         Assert.Contains("TextAlignment=\"Center\"", xaml);
@@ -53,14 +53,14 @@ public sealed class StageFinEditDialogTests
         Assert.Contains("var contract = RequireContract();", code);
         Assert.Contains("ResolveStatusBadgeColors(contract.Status.Id)", code);
         Assert.Contains(": contract.Status.Name;", code);
-        Assert.Contains("_view.StartAtValue.Text = FormatSummaryValue(FormatDisplayDate(_startAt));", code);
+        Assert.Contains("_view.StartAtValue.Text = FormatSummaryValue(FormatDisplayDate(_stage.StartAt));", code);
         Assert.DoesNotContain("ResolveContractStatusName", code);
         Assert.DoesNotContain("ResolveContractStatusId", code);
         Assert.DoesNotContain("ResolveStageStatusName", code);
         Assert.DoesNotContain("ResolveStageStatusId", code);
         Assert.DoesNotContain("ResolveContractExternalNumber", code);
-        Assert.Contains("_view.ExternalNumberInput.Text = _contract?.ExternalNumber ?? string.Empty;", code);
-        Assert.Contains("_contract.BuildExternalNumberPayload(_view.ExternalNumberInput.Text)", code);
+        Assert.Contains("_view.ExternalNumberInput.Text = RequireContract().ExternalNumber ?? string.Empty;", code);
+        Assert.Contains("_contract.BuildFinancialPayload(_view.ExternalNumberInput.Text,", code);
         Assert.DoesNotContain("private static TextBlock BuildDynamicSummaryText()", code);
     }
 
@@ -138,7 +138,7 @@ public sealed class StageFinEditDialogTests
         Assert.Contains("x:Name=\"PrepaymentAtEditor\"", xaml);
         Assert.Contains("x:Name=\"FundedAtEditor\"", xaml);
         Assert.Contains("x:Name=\"CommentEditor\"", xaml);
-        Assert.Contains("x:Name=\"CommentsList\"", xaml);
+        Assert.Contains("x:Name=\"StageCommentsList\"", xaml);
         Assert.DoesNotContain("new CalendarInput", code);
         Assert.DoesNotContain("new TextBox", code);
         Assert.DoesNotContain("InitializeEditorSlots", code);

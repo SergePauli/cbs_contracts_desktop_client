@@ -14,6 +14,7 @@ namespace CbsContractsDesktopClient.Services.Mutations
             "contract",
             "contragent",
             "performers",
+            "payment",
             "revision",
             "revisions",
             "stages",

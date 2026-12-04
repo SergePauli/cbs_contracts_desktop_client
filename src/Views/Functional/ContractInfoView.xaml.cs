@@ -1,4 +1,5 @@
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml;
 
 namespace CbsContractsDesktopClient.Views.Functional;
 
@@ -9,7 +10,27 @@ public sealed partial class ContractInfoView : UserControl
         InitializeComponent();
     }
 
-    public ContentControl ContractTitleSlot => ContractTitleHost;
+    public TextBlock ContractTitleValue => ContractTitleText;
+    public TextBlock ContractPaymentKindValue => ContractPaymentKindText;
+    public TextBlock ContractPaymentDurationValue => ContractPaymentDurationText;
+    public TextBlock ContractPaymentDeadlineValue => ContractPaymentDeadlineText;
+    public TextBlock ContractInvoiceValue => ContractInvoiceText;
+    public TextBlock ContractPrepaymentValue => ContractPrepaymentText;
+    public TextBlock ContractPaymentValue => ContractPaymentText;
+    public TextBlock ContractPaymentFundedFlagValue => ContractPaymentFundedFlagText;
+    public TextBlock ContractPaymentFundedValue => ContractPaymentFundedText;
+    public TextBlock ContractPaymentDescriptionValue => ContractPaymentDescriptionText;
+
+    public void SetPaymentMode(bool stagePayment)
+    {
+        ContractPaymentPanel.Visibility = stagePayment ? Visibility.Collapsed : Visibility.Visible;
+        var stageVisibility = stagePayment ? Visibility.Visible : Visibility.Collapsed;
+        StagePaymentPanel.Visibility = stageVisibility;
+        PrepaymentTextRow.Visibility = stageVisibility;
+        PaymentTextRow.Visibility = stageVisibility;
+        InvoiceTextRow.Visibility = stageVisibility;
+        FundedTextRow.Visibility = stageVisibility;
+    }
     public TextBlock ExternalNumberValue => ExternalNumberText;
     public TextBlock ContragentValue => ContragentText;
     public TextBlock ContractCostValue => ContractCostText;
@@ -39,7 +60,6 @@ public sealed partial class ContractInfoView : UserControl
 
     public ContentControl StageStatusSlot => StageStatusHost;
     public TextBlock StageTaskKindValue => StageTaskKindText;
-    public TextBlock StageCostValue => StageCostText;
     public TextBlock StartAtValue => StartAtText;
     public TextBlock DeadlineKindValue => DeadlineKindText;
     public TextBlock DurationValue => DurationText;

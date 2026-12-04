@@ -9,14 +9,9 @@ public sealed record StageFinEditPayloadInput(
     long Id,
     string? ListKey,
     long? StatusId,
-    DateTimeOffset? PaymentAt,
-    DateTimeOffset? PrepaymentAt,
-    DateTimeOffset? InvoiceAt,
-    DateTimeOffset? FundedAt,
-    bool IsFunded,
+    PaymentEditState Payment,
     DateTimeOffset? StartAt,
     DateTimeOffset? DeadlineAt,
-    DateTimeOffset? PaymentDeadlineAt,
     string? Comment,
     int? ProfileId);
 
@@ -40,14 +35,14 @@ public static class StageFinEditPayloadBuilder
         }
 
         AppendChangedLong(request, "status_id", state.Original.Status.Id, state.Status.Id);
-        AppendChangedDate(request, "payment_at", state.Original.PaymentAt, state.PaymentAt);
-        AppendChangedDate(request, "prepayment_at", state.Original.PrepaymentAt, state.PrepaymentAt);
-        AppendChangedDate(request, "invoice_at", state.Original.InvoiceAt, state.InvoiceAt);
-        AppendChangedDate(request, "funded_at", state.Original.FundedAt, state.FundedAt);
-        AppendChangedBool(request, "is_funded", state.Original.IsFunded, state.IsFunded);
         AppendChangedDate(request, "start_at", state.Original.StartAt, state.StartAt);
         AppendChangedDate(request, "deadline_at", state.Original.DeadlineAt, state.DeadlineAt);
-        AppendChangedDate(request, "payment_deadline_at", state.Original.PaymentDeadlineAt, state.PaymentDeadlineAt);
+
+        var payment = PaymentEditPayloadBuilder.Build(state.Payment);
+        if (payment.Count > 0)
+        {
+            request["payment_attributes"] = payment;
+        }
 
         StageEditPayloadBuilderHelpers.AppendCommentAttributes(request, comment, profileId);
 
@@ -72,14 +67,14 @@ public static class StageFinEditPayloadBuilder
         }
 
         AppendChangedLong(request, sourceRow, "status_id", input.StatusId, "status.id");
-        AppendChangedDate(request, sourceRow, "payment_at", input.PaymentAt);
-        AppendChangedDate(request, sourceRow, "prepayment_at", input.PrepaymentAt);
-        AppendChangedDate(request, sourceRow, "invoice_at", input.InvoiceAt);
-        AppendChangedDate(request, sourceRow, "funded_at", input.FundedAt);
-        AppendChangedBool(request, sourceRow, "is_funded", input.IsFunded);
         AppendChangedDate(request, sourceRow, "start_at", input.StartAt);
         AppendChangedDate(request, sourceRow, "deadline_at", input.DeadlineAt);
-        AppendChangedDate(request, sourceRow, "payment_deadline_at", input.PaymentDeadlineAt);
+
+        var payment = PaymentEditPayloadBuilder.Build(input.Payment);
+        if (payment.Count > 0)
+        {
+            request["payment_attributes"] = payment;
+        }
 
         StageEditPayloadBuilderHelpers.AppendCommentAttributes(
             request,
@@ -87,19 +82,6 @@ public static class StageFinEditPayloadBuilder
             input.ProfileId);
 
         return request;
-    }
-
-    private static void AppendChangedBool(
-        IDictionary<string, object?> request,
-        TableDataRow sourceRow,
-        string key,
-        bool value)
-    {
-        var originalValue = JsonDataReader.TryGetBool(sourceRow.GetValue(key)) ?? false;
-        if (originalValue != value)
-        {
-            request[key] = value;
-        }
     }
 
     private static void AppendChangedLong(
@@ -122,18 +104,6 @@ public static class StageFinEditPayloadBuilder
         string key,
         long? originalValue,
         long? value)
-    {
-        if (originalValue != value)
-        {
-            request[key] = value;
-        }
-    }
-
-    private static void AppendChangedBool(
-        IDictionary<string, object?> request,
-        string key,
-        bool originalValue,
-        bool value)
     {
         if (originalValue != value)
         {

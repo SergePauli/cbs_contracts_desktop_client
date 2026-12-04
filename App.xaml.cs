@@ -29,10 +29,16 @@ namespace CbsContractsDesktopClient
 {
     public partial class App : Application
     {
+#if DEBUG
+        public const string API_SERVER = "serge-lenovo";
+        private const int DataQueryPort = 8080;
+#else
         public const string API_SERVER = "192.168.0.251";
+        private const int DataQueryPort = 8085;
+#endif
 
         public static Uri PrimaryApiUri { get; } = new($"http://{API_SERVER}:5000/");
-        public static Uri DataQueryApiUri { get; } = new($"http://{API_SERVER}:8085/");
+        public static Uri DataQueryApiUri { get; } = new($"http://{API_SERVER}:{DataQueryPort}/");
         public static Uri FnsApiUri { get; } = new("https://api-fns.ru/api/");
 
         public static IServiceProvider Services { get; private set; } = null!;

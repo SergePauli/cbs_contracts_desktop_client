@@ -1,4 +1,5 @@
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml;
 
 namespace CbsContractsDesktopClient.Views.Functional;
 
@@ -9,7 +10,7 @@ public sealed partial class StageOziEditView : UserControl
         InitializeComponent();
     }
 
-    public ContentControl ContractTitleSlot => ContractTitleHost;
+    public TextBlock ContractTitleValue => ContractTitleText;
     public TextBlock ExternalNumberValue => ExternalNumberText;
     public TextBlock ContragentValue => ContragentText;
     public TextBlock SignedAtValue => SignedAtText;
@@ -22,7 +23,12 @@ public sealed partial class StageOziEditView : UserControl
     public Button NextButton => NextStageButton;
     public TextBlock StageTitleValue => StageTitleText;
     public TextBlock StartAtValue => StartAtText;
-    public TextBlock PrepaymentValue => PrepaymentText;
+    public void RenderPaymentDate(bool stagePayment, string date)
+    {
+        ContractPaymentDateRow.Visibility = stagePayment ? Visibility.Collapsed : Visibility.Visible;
+        StagePaymentDateRow.Visibility = stagePayment ? Visibility.Visible : Visibility.Collapsed;
+        ContractPaymentDateText.Text = PrepaymentText.Text = date;
+    }
     public TextBlock DeadlineAtValue => DeadlineAtText;
     public TextBlock TasksValue => TasksText;
 

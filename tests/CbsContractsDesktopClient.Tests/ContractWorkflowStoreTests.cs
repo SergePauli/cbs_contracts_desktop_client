@@ -16,10 +16,10 @@ public sealed class ContractWorkflowStoreTests
         var store = new ContractWorkflowStore();
         var stages = WorkflowStatusIds.StageStatusIds.Select(id => (long?)id).Prepend(null)
             .Select((id, index) => StageEditState.FromRow(CreateRow(
-                ("id", (long)index + 1), ("status_id", id), ("status.name", $"Stage status {id}"))))
+                ("id", (long)index + 1), ("status_id", id), ("status.name", $"Stage status {id}")), stagePayment: true))
             .ToList();
         var deleted = StageEditState.FromRow(CreateRow(
-            ("id", 100L), ("status_id", WorkflowStatusIds.InProgress), ("status.name", "В работе")));
+            ("id", 100L), ("status_id", WorkflowStatusIds.InProgress), ("status.name", "В работе")), stagePayment: true);
         deleted.IsDestroyed = true;
         store.SetContractStageEditStates(stages.Append(deleted));
         var closed = stages.Single(stage => stage.Status.Id == WorkflowStatusIds.Closed);
@@ -51,9 +51,9 @@ public sealed class ContractWorkflowStoreTests
     [InlineData(WorkflowStatusIds.Frozen)]
     public void ApplyContractStatusToStages_UsesCurrentStatusRatherThanOriginalStatus(long statusId)
     {
-        var closedNow = StageEditState.FromRow(CreateRow(("id", 1L), ("status_id", WorkflowStatusIds.InProgress)));
+        var closedNow = StageEditState.FromRow(CreateRow(("id", 1L), ("status_id", WorkflowStatusIds.InProgress)), stagePayment: true);
         closedNow.Status = new StatusEditState(WorkflowStatusIds.Closed, "Закрыт");
-        var reopened = StageEditState.FromRow(CreateRow(("id", 2L), ("status_id", WorkflowStatusIds.Closed)));
+        var reopened = StageEditState.FromRow(CreateRow(("id", 2L), ("status_id", WorkflowStatusIds.Closed)), stagePayment: true);
         reopened.Status = new StatusEditState(WorkflowStatusIds.InProgress, "В работе");
         var store = new ContractWorkflowStore();
         store.SetContractStageEditStates([closedNow, reopened]);
@@ -169,13 +169,13 @@ public sealed class ContractWorkflowStoreTests
             {
                 new Dictionary<string, object?>
                 {
-                    ["id"] = 100L,
+                    ["id"] = 100L, ["payment"] = null,
                     ["priority"] = 1,
                     ["used"] = false
                 },
                 new Dictionary<string, object?>
                 {
-                    ["id"] = 200L,
+                    ["id"] = 200L, ["payment"] = null,
                     ["priority"] = 2,
                     ["used"] = true
                 }
@@ -200,7 +200,7 @@ public sealed class ContractWorkflowStoreTests
             {
                 new Dictionary<string, object?>
                 {
-                    ["id"] = 100L,
+                    ["id"] = 100L, ["payment"] = null,
                     ["priority"] = 1
                 }
             }));
@@ -321,8 +321,8 @@ public sealed class ContractWorkflowStoreTests
             ("status", Status(1, "Подписан")),
             ("stages", new object[]
             {
-                new { id = 100L, priority = 1, used = savedExpansion },
-                new { id = 200L, priority = 2, used = savedExpansion }
+                new { payment = (object?)null, id = 100L, priority = 1, used = savedExpansion },
+                new { payment = (object?)null, id = 200L, priority = 2, used = savedExpansion }
             })));
         Assert.All(store.ContractStageEditStates, stage => Assert.Equal(savedExpansion, stage.Used));
 
@@ -369,7 +369,7 @@ public sealed class ContractWorkflowStoreTests
     {
         var store = new ContractWorkflowStore();
         var stage = StageEditState.FromRow(CreateRow(
-            ("id", 100L), ("list_key", "stage-key"), ("used", !isExpanded)));
+            ("id", 100L), ("list_key", "stage-key"), ("used", !isExpanded)), stagePayment: true);
         store.SetContractStageEditStates([stage]);
 
         store.SetStageExpanded(stage, isExpanded);
@@ -425,7 +425,7 @@ public sealed class ContractWorkflowStoreTests
             {
                 new Dictionary<string, object?>
                 {
-                    ["id"] = 100,
+                    ["id"] = 100, ["payment"] = null,
                     ["comments"] = new object[]
                     {
                         new Dictionary<string, object?> { ["id"] = 20, ["content"] = "stage 100" }
@@ -433,7 +433,7 @@ public sealed class ContractWorkflowStoreTests
                 },
                 new Dictionary<string, object?>
                 {
-                    ["id"] = 200,
+                    ["id"] = 200, ["payment"] = null,
                     ["comments"] = new object[]
                     {
                         new Dictionary<string, object?> { ["id"] = 10, ["content"] = "stage 200" }
@@ -463,7 +463,7 @@ public sealed class ContractWorkflowStoreTests
             {
                 new Dictionary<string, object?>
                 {
-                    ["id"] = 100,
+                    ["id"] = 100, ["payment"] = null,
                     ["comments"] = new object[]
                     {
                         new Dictionary<string, object?> { ["id"] = 20, ["content"] = "selected stage" }
@@ -471,7 +471,7 @@ public sealed class ContractWorkflowStoreTests
                 },
                 new Dictionary<string, object?>
                 {
-                    ["id"] = 200,
+                    ["id"] = 200, ["payment"] = null,
                     ["comments"] = new object[]
                     {
                         new Dictionary<string, object?> { ["id"] = 10, ["content"] = "other stage" }
@@ -506,7 +506,7 @@ public sealed class ContractWorkflowStoreTests
             {
                 new Dictionary<string, object?>
                 {
-                    ["id"] = 100,
+                    ["id"] = 100, ["payment"] = null,
                     ["comments"] = new object[]
                     {
                         new Dictionary<string, object?> { ["id"] = 20, ["content"] = "edit selected stage" }
@@ -533,7 +533,7 @@ public sealed class ContractWorkflowStoreTests
             {
                 new Dictionary<string, object?>
                 {
-                    ["id"] = 100,
+                    ["id"] = 100, ["payment"] = null,
                     ["priority"] = 1,
                     ["comments"] = Array.Empty<object>()
                 }
@@ -553,7 +553,7 @@ public sealed class ContractWorkflowStoreTests
             {
                 new Dictionary<string, object?>
                 {
-                    ["id"] = 100,
+                    ["id"] = 100, ["payment"] = null,
                     ["priority"] = 1,
                     ["comments"] = new object[]
                     {
@@ -646,6 +646,11 @@ public sealed class ContractWorkflowStoreTests
         var rowValues = values.ToDictionary(
             static value => value.Key,
             static value => JsonSerializer.SerializeToElement(value.Value));
+        rowValues.TryAdd("stages", JsonSerializer.SerializeToElement(Array.Empty<object>()));
+        rowValues.TryAdd("stage_payment", JsonSerializer.SerializeToElement(true));
+        rowValues.TryAdd("is_funded", JsonSerializer.SerializeToElement(false));
+        rowValues.TryAdd("funded_at", JsonSerializer.SerializeToElement<object?>(null));
+        rowValues.TryAdd("payment", JsonSerializer.SerializeToElement<object?>(null));
         rowValues.TryAdd("contract_responsibles", JsonSerializer.SerializeToElement(Array.Empty<object>()));
         return new TableDataRow
         {
@@ -674,6 +679,7 @@ public sealed class ContractWorkflowStoreTests
         {
             ["id"] = id,
             ["used"] = used,
+            ["payment"] = null,
             ["priority"] = priority,
             ["task_kind"] = TaskKind(taskKindName),
             ["tasks"] = (tasks ?? Array.Empty<string>()).Select(Named).ToArray(),

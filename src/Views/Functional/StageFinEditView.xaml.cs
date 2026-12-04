@@ -1,4 +1,5 @@
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Documents;
 using Pauli.WinUiKit.Controls;
 
@@ -25,8 +26,16 @@ public sealed partial class StageFinEditView : UserControl
     public Border StatusBadge => StageStatusBadge;
     public TextBlock StatusText => StageStatusText;
     public TextBlock StartAtValue => StartAtText;
-    public TextBlock PaymentKindValue => PaymentKindText;
-    public TextBlock PaymentDeadlineAtValue => PaymentDeadlineAtText;
+    public void RenderPaymentSummary(bool stagePayment, string kind, string deadline)
+    {
+        ContractPaymentKindRow.Visibility = stagePayment ? Visibility.Collapsed : Visibility.Visible;
+        ContractPaymentDeadlineRow.Visibility = stagePayment ? Visibility.Collapsed : Visibility.Visible;
+        StagePaymentKindRow.Visibility = stagePayment ? Visibility.Visible : Visibility.Collapsed;
+        StagePaymentDeadlineRow.Visibility = stagePayment ? Visibility.Visible : Visibility.Collapsed;
+        StagePaymentSummaryRow.Visibility = stagePayment ? Visibility.Visible : Visibility.Collapsed;
+        ContractPaymentKindText.Text = PaymentKindText.Text = kind;
+        ContractPaymentDeadlineAtText.Text = PaymentDeadlineAtText.Text = deadline;
+    }
     public TextBlock DeadlineAtValue => DeadlineAtText;
     public TextBlock CompletedAtValue => CompletedAtText;
     public TextBlock RideOutValue => RideOutText;
@@ -38,5 +47,5 @@ public sealed partial class StageFinEditView : UserControl
     public CalendarInput PrepaymentAtInput => PrepaymentAtEditor;
     public CalendarInput FundedAtInput => FundedAtEditor;
     public TextBox CommentInput => CommentEditor;
-    public CommentBox CommentsBox => CommentsList;
+    public CommentBox CommentsBox => StageCommentsList;
 }

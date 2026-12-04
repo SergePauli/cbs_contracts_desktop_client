@@ -1,3 +1,4 @@
+using System.Text.Json;
 using CbsContractsDesktopClient.Models.References;
 using CbsContractsDesktopClient.Models.Shell;
 using CbsContractsDesktopClient.Shared.Formatting;
@@ -12,10 +13,24 @@ public sealed class ContractEditState : IEditState
     private ContractEditState(ContractEditStateSnapshot original)
     {
         Original = original;
+        Payment = new PaymentEditState(original.Payment);
         RestoreOriginal();
     }
 
     public ContractEditStateSnapshot Original { get; }
+
+    public bool StagePayment { get; set; }
+
+    public void RemoveAutomationCauseAudit(string field)
+        => _pendingAuditEntries.RemoveAll(entry => string.Equals(entry.AuditableField, field, StringComparison.OrdinalIgnoreCase));
+
+    public PaymentEditState Payment { get; }
+
+    public PaymentEditState GetPayment(StageEditState stage) => StagePayment ? stage.Payment : Payment;
+
+    public bool? IsFunded => Original.IsFunded;
+
+    public DateTimeOffset? FundedAt => Original.FundedAt;
 
     public long Id { get; private set; }
 
@@ -68,7 +83,9 @@ public sealed class ContractEditState : IEditState
     public bool HasExternalNumberChanges =>
         IsExternalNumberChanged(ExternalNumber);
 
-    public bool HasChanges => HasExternalNumberChanges;
+    public bool HasChanges => HasExternalNumberChanges
+        || StagePayment != Original.StagePayment
+        || Payment.HasChanges;
 
     public IReadOnlyList<PendingAuditEntry> PendingAuditEntries => _pendingAuditEntries;
 
@@ -128,6 +145,8 @@ public sealed class ContractEditState : IEditState
         ContragentName = Original.ContragentName;
         Governmental = Original.Governmental;
         IsMultiStage = Original.IsMultiStage;
+        StagePayment = Original.StagePayment;
+        Payment.RestoreOriginal();
         Stages = Original.Stages;
         ContractResponsibles = Original.ContractResponsibles;
         _pendingAuditEntries.Clear();
@@ -149,11 +168,6 @@ public sealed class ContractEditState : IEditState
         ContractResponsibles = Original.ContractResponsibles;
     }
 
-    public IReadOnlyDictionary<string, object?> BuildExternalNumberPayload()
-    {
-        return BuildExternalNumberPayload(ExternalNumber);
-    }
-
     public bool IsExternalNumberChanged(string? externalNumber)
     {
         return !string.Equals(
@@ -162,12 +176,21 @@ public sealed class ContractEditState : IEditState
             StringComparison.Ordinal);
     }
 
-    public IReadOnlyDictionary<string, object?> BuildExternalNumberPayload(string? externalNumber)
+    public IReadOnlyDictionary<string, object?> BuildFinancialPayload(string? externalNumber, string? comment = null, int? profileId = null)
     {
+        if (StagePayment != Original.StagePayment)
+        {
+            throw new InvalidOperationException("Changing stage_payment requires the separate confirmed payment reassignment operation.");
+        }
+
+        if (StagePayment && Payment.HasChanges)
+        {
+            throw new InvalidOperationException("Contract payment changes are forbidden when stage_payment=true.");
+        }
+
         var request = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase)
         {
-            ["id"] = Id,
-            ["external_number"] = NormalizeText(externalNumber)
+            ["id"] = Id
         };
 
         if (!string.IsNullOrWhiteSpace(ListKey))
@@ -175,7 +198,61 @@ public sealed class ContractEditState : IEditState
             request["list_key"] = ListKey;
         }
 
+        if (IsExternalNumberChanged(externalNumber))
+        {
+            request["external_number"] = NormalizeText(externalNumber);
+        }
+
+        if (!StagePayment)
+        {
+            var payment = PaymentEditPayloadBuilder.Build(Payment);
+            if (payment.Count > 0)
+            {
+                request["payment_attributes"] = payment;
+            }
+        }
+
+        StageEditPayloadBuilderHelpers.AppendCommentAttributes(request, comment, profileId);
         return request;
+    }
+
+    internal static bool ReadStagePayment(TableDataRow contract)
+    {
+        if (!contract.Values.TryGetValue("stage_payment", out var value)
+            || value.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+        {
+            throw Violation(contract, "stage_payment", value, "required boolean");
+        }
+
+        return value.GetBoolean();
+    }
+
+    private static void ValidateContractSummary(TableDataRow contract, bool stagePayment)
+    {
+        if (!contract.Values.TryGetValue("is_funded", out var value))
+        {
+            throw Violation(contract, "is_funded", value, "field included in Contract.list/edit");
+        }
+
+        if (!(value.ValueKind is JsonValueKind.True or JsonValueKind.False
+            || (stagePayment && value.ValueKind == JsonValueKind.Null)))
+        {
+            throw Violation(contract, "is_funded", value,
+                $"boolean, or null only with stage_payment=true; stage_payment={stagePayment}");
+        }
+
+        if (!contract.Values.TryGetValue("funded_at", out var date)
+            || (date.ValueKind != JsonValueKind.Null
+                && (date.ValueKind != JsonValueKind.String || AppFormatters.ParseDate(date.GetString()) is null)))
+        {
+            throw Violation(contract, "funded_at", date, $"calendar date or null; stage_payment={stagePayment}");
+        }
+    }
+
+    private static InvalidOperationException Violation(TableDataRow contract, string field, JsonElement value, string expected)
+    {
+        return new InvalidOperationException(
+            $"Contract id={contract.GetValue("id")}: payment API contract violation at {field}; value={value}; expected {expected}.");
     }
 
     public static ContractEditState? FromRow(TableDataRow? row)
@@ -188,10 +265,13 @@ public sealed class ContractEditState : IEditState
         var id = TryGetLong(row.GetValue("id"));
         if (id is null)
         {
-            return null;
+            throw new InvalidOperationException("Contract.edit API contract violation at id: expected bigint identity.");
         }
 
-        var stages = ReadStages(row);
+        var stagePayment = ReadStagePayment(row);
+        ValidateContractSummary(row, stagePayment);
+        var payment = PaymentEditStateSnapshot.Read(row, "Contract", stagePayment);
+        var stages = ReadStages(row, stagePayment);
         var isMultiStage =
             TryGetBool(row.GetValue("multyStage"))
             ?? TryGetBool(row.GetValue("multiStage"))
@@ -229,7 +309,11 @@ public sealed class ContractEditState : IEditState
             Governmental: TryGetBool(row.GetValue("governmental")),
             IsMultiStage: isMultiStage,
             Stages: stages,
-            ContractResponsibles: ReadContractResponsibles(row)));
+            ContractResponsibles: ReadContractResponsibles(row),
+            StagePayment: stagePayment,
+            Payment: payment,
+            IsFunded: TryGetBool(row.GetValue("is_funded")),
+            FundedAt: AppFormatters.ParseDate(row.GetValue("funded_at"))));
     }
 
     public static ContractEditState CreateNew()
@@ -282,16 +366,33 @@ public sealed class ContractEditState : IEditState
             .ToList();
     }
 
-    private static IReadOnlyList<StageSnapshotEditState> ReadStages(TableDataRow row)
+    private static IReadOnlyList<StageSnapshotEditState> ReadStages(TableDataRow row, bool stagePayment)
     {
-        return EnumerateObjectArray(row, "stages")
-            .Select(static stage => new StageSnapshotEditState(
-                Id: TryGetLong(stage, "id"),
-                StatusId: TryGetLong(TryGetValue(stage, "status_id"))
-                    ?? (TryGetObject(stage, "status") is { } status ? TryGetLong(status, "id") : null),
-                StatusName: TryGetObject(stage, "status") is { } statusName
-                    ? TryGetString(statusName, "name")
-                    : null))
+        if (!row.Values.TryGetValue("stages", out var stages) || stages.ValueKind != JsonValueKind.Array)
+        {
+            throw Violation(row, "stages", stages, "Contract.edit stages array");
+        }
+
+        return stages.EnumerateArray()
+            .Select(stage =>
+            {
+                if (stage.ValueKind != JsonValueKind.Object
+                    || !stage.TryGetProperty("id", out var id)
+                    || id.ValueKind != JsonValueKind.Number || !id.TryGetInt64(out _))
+                {
+                    throw Violation(row, "stages[]", stage, "Stage.card object with bigint id");
+                }
+
+                var payment = PaymentEditStateSnapshot.Read(ToTableDataRow(stage), "Stage", stagePayment);
+                return new StageSnapshotEditState(
+                    Id: id.GetInt64(),
+                    StatusId: TryGetLong(TryGetValue(stage, "status_id"))
+                        ?? (TryGetObject(stage, "status") is { } status ? TryGetLong(status, "id") : null),
+                    StatusName: TryGetObject(stage, "status") is { } statusName
+                        ? TryGetString(statusName, "name")
+                        : null,
+                    Payment: payment);
+            })
             .ToList();
     }
 
@@ -331,4 +432,8 @@ public sealed record ContractEditStateSnapshot(
     bool? Governmental,
     bool IsMultiStage,
     IReadOnlyList<StageSnapshotEditState> Stages,
-    IReadOnlyList<ContractResponsibleEditState> ContractResponsibles);
+    IReadOnlyList<ContractResponsibleEditState> ContractResponsibles,
+    bool StagePayment = false,
+    PaymentEditStateSnapshot? Payment = null,
+    bool? IsFunded = null,
+    DateTimeOffset? FundedAt = null);

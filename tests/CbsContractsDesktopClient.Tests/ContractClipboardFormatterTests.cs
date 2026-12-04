@@ -30,7 +30,7 @@ public sealed class ContractClipboardFormatterTests
         var stage = StageEditState.FromRow(CreateRow(
             ("id", 501L),
             ("start_at", "Mon May 04 2026"),
-            ("deadline_at", "Thu May 14 2026")));
+            ("deadline_at", "Thu May 14 2026")), stagePayment: true);
 
         var text = ContractClipboardFormatter.BuildForStage(contract, revision, stage);
 
@@ -103,11 +103,14 @@ public sealed class ContractClipboardFormatterTests
 
     private static TableDataRow CreateRow(params (string Key, object? Value)[] values)
     {
-        return new TableDataRow
-        {
-            Values = values.ToDictionary(
-                static value => value.Key,
-                static value => JsonSerializer.SerializeToElement(value.Value))
-        };
+        var rowValues = values.ToDictionary(
+            static value => value.Key,
+            static value => JsonSerializer.SerializeToElement(value.Value));
+        rowValues.TryAdd("stages", JsonSerializer.SerializeToElement(Array.Empty<object>()));
+        rowValues.TryAdd("stage_payment", JsonSerializer.SerializeToElement(true));
+        rowValues.TryAdd("is_funded", JsonSerializer.SerializeToElement(false));
+        rowValues.TryAdd("funded_at", JsonSerializer.SerializeToElement<object?>(null));
+        rowValues.TryAdd("payment", JsonSerializer.SerializeToElement<object?>(null));
+        return new TableDataRow { Values = rowValues };
     }
 }

@@ -381,9 +381,10 @@ namespace CbsContractsDesktopClient.ViewModels.Workflow
                 return [];
             }
 
+            var stagePayment = ContractEditState.ReadStagePayment(contract);
             return EnumerateObjectArray(contract, "stages")
                 .Where(static stage => stage.ValueKind == JsonValueKind.Object)
-                .Select(static stage => StageEditState.FromRow(ToTableDataRow(stage)))
+                .Select(stage => StageEditState.FromRow(ToTableDataRow(stage), stagePayment))
                 .OrderBy(static stage => stage.Priority ?? 0)
                 .ToList();
         }

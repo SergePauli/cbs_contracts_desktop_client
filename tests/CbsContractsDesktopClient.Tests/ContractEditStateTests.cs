@@ -185,11 +185,32 @@ public sealed class ContractEditStateTests
         Assert.Equal("Contract responsible edit row must contain employee.used.", error.Message);
     }
 
+    [Fact]
+    public void FinancialComment_UsesContractNestedAttributesWithoutCreatingPayment()
+    {
+        var state = Assert.IsType<ContractEditState>(ContractEditState.FromRow(CreateRow(
+            ("id", 20L), ("status_id", 1L), ("status.name", "Подписан"), ("stage_payment", false))));
+
+        var payload = state.BuildFinancialPayload(null, "  Комментарий об оплате  ", 99);
+
+        Assert.Equal(20L, payload["id"]);
+        var comment = Assert.Single(Assert.IsType<Dictionary<string, object?>[]>(payload["comments_attributes"]));
+        Assert.Equal("Комментарий об оплате", comment["content"]);
+        Assert.Equal(99, comment["profile_id"]);
+        Assert.DoesNotContain("payment_attributes", payload.Keys);
+        Assert.False(state.Payment.HasChanges);
+    }
+
     private static TableDataRow CreateRow(params (string Key, object? Value)[] values)
     {
         var rowValues = values.ToDictionary(
             static value => value.Key,
             static value => JsonSerializer.SerializeToElement(value.Value));
+        rowValues.TryAdd("stages", JsonSerializer.SerializeToElement(Array.Empty<object>()));
+        rowValues.TryAdd("stage_payment", JsonSerializer.SerializeToElement(true));
+        rowValues.TryAdd("is_funded", JsonSerializer.SerializeToElement(false));
+        rowValues.TryAdd("funded_at", JsonSerializer.SerializeToElement<object?>(null));
+        rowValues.TryAdd("payment", JsonSerializer.SerializeToElement<object?>(null));
         rowValues.TryAdd("contract_responsibles", JsonSerializer.SerializeToElement(Array.Empty<object>()));
         return new TableDataRow
         {

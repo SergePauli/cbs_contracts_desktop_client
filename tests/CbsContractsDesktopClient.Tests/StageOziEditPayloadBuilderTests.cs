@@ -42,7 +42,7 @@ public sealed class StageOziEditPayloadBuilderTests
                     ["name"] = "Второй исполнитель",
                     ["priority"] = 1
                 }
-            })));
+            })), stagePayment: true);
         stage.Status = new StatusEditState(5L, "Закрыт");
         stage.CompletedAt = new DateTimeOffset(2026, 5, 12, 0, 0, 0, TimeSpan.Zero);
         stage.RideOutAt = new DateTimeOffset(2026, 5, 10, 0, 0, 0, TimeSpan.Zero);
@@ -116,7 +116,7 @@ public sealed class StageOziEditPayloadBuilderTests
                     ["name"] = "Первый исполнитель",
                     ["priority"] = 0
                 }
-            })));
+            })), stagePayment: true);
 
         var payload = StageOziEditPayloadBuilder.BuildForUpdate(
             stage,
@@ -155,7 +155,7 @@ public sealed class StageOziEditPayloadBuilderTests
                     ["name"] = "Второй исполнитель",
                     ["priority"] = 8
                 }
-            })));
+            })), stagePayment: true);
         stage.Status = new StatusEditState(5L, "Закрыт");
 
         var payload = StageOziEditPayloadBuilder.BuildForUpdate(
@@ -173,11 +173,14 @@ public sealed class StageOziEditPayloadBuilderTests
 
     private static TableDataRow CreateRow(params (string Key, object? Value)[] values)
     {
-        return new TableDataRow
-        {
-            Values = values.ToDictionary(
-                static value => value.Key,
-                static value => JsonSerializer.SerializeToElement(value.Value))
-        };
+        var rowValues = values.ToDictionary(
+            static value => value.Key,
+            static value => JsonSerializer.SerializeToElement(value.Value));
+        rowValues.TryAdd("stages", JsonSerializer.SerializeToElement(Array.Empty<object>()));
+        rowValues.TryAdd("stage_payment", JsonSerializer.SerializeToElement(true));
+        rowValues.TryAdd("is_funded", JsonSerializer.SerializeToElement(false));
+        rowValues.TryAdd("funded_at", JsonSerializer.SerializeToElement<object?>(null));
+        rowValues.TryAdd("payment", JsonSerializer.SerializeToElement<object?>(null));
+        return new TableDataRow { Values = rowValues };
     }
 }

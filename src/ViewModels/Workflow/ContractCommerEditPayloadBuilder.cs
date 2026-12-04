@@ -76,6 +76,21 @@ public static class ContractCommerEditPayloadBuilder
         ArgumentNullException.ThrowIfNull(stages);
         ArgumentNullException.ThrowIfNull(revisions);
 
+        if (!input.IsCreateMode && contractState.StagePayment != contractState.Original.StagePayment)
+        {
+            throw new InvalidOperationException("Changing stage_payment requires the separate confirmed payment reassignment operation.");
+        }
+
+        if (contractState.StagePayment && contractState.Payment.HasChanges)
+        {
+            throw new InvalidOperationException("Contract payment changes are forbidden when stage_payment=true.");
+        }
+
+        if (!contractState.StagePayment && stages.Any(static stage => !stage.IsDestroyed && stage.Payment.HasChanges))
+        {
+            throw new InvalidOperationException("Stage payment changes are forbidden when stage_payment=false.");
+        }
+
         var request = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase);
         if (!input.IsCreateMode)
         {
@@ -87,7 +102,21 @@ public static class ContractCommerEditPayloadBuilder
         }
 
         AppendScalarFields(request, sourceRow, input);
-        AppendStageAttributes(request, stages, input.IsCreateMode, input.ProfileId);
+        if (input.IsCreateMode)
+        {
+            request["stage_payment"] = contractState.StagePayment;
+        }
+
+        if (!contractState.StagePayment)
+        {
+            var payment = PaymentEditPayloadBuilder.Build(contractState.Payment);
+            if (payment.Count > 0)
+            {
+                request["payment_attributes"] = payment;
+            }
+        }
+
+        AppendStageAttributes(request, stages, input.IsCreateMode, input.ProfileId, contractState.StagePayment);
         AppendRevisionAttributes(request, revisions, input.IsCreateMode);
         AppendContractResponsibleAttributes(request, contractState);
         AppendCommentAttributes(request, input.Comment, input.ProfileId);
@@ -236,11 +265,12 @@ public static class ContractCommerEditPayloadBuilder
         IDictionary<string, object?> request,
         IReadOnlyList<StageEditState> stages,
         bool isCreateMode,
-        int? profileId)
+        int? profileId,
+        bool stagePayment)
     {
         var attributes = stages
             .Where(stage => isCreateMode || IsNewStage(stage) || stage.IsDestroyed)
-            .Select(stage => BuildStageAttributes(stage, profileId))
+            .Select(stage => BuildStageAttributes(stage, profileId, stagePayment))
             .Where(static item => item.Count > 0)
             .ToList();
 
@@ -270,7 +300,7 @@ public static class ContractCommerEditPayloadBuilder
         return stage.Id <= 0;
     }
 
-    private static Dictionary<string, object?> BuildStageAttributes(StageEditState stage, int? inputProfileId)
+    private static Dictionary<string, object?> BuildStageAttributes(StageEditState stage, int? inputProfileId, bool stagePayment)
     {
         var payload = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase);
         var isNew = stage.Id <= 0;
@@ -300,9 +330,14 @@ public static class ContractCommerEditPayloadBuilder
         AppendStageDate(payload, isNew, "start_at", stage.Original.StartAt, stage.StartAt);
         AppendStageDate(payload, isNew, "deadline_at", stage.Original.DeadlineAt, stage.DeadlineAt);
         AppendStageDate(payload, isNew, "closed_at", stage.Original.ClosedAt, stage.ClosedAt);
-        AppendStageText(payload, isNew, "payment_deadline_kind", stage.Original.PaymentDeadlineKind, stage.PaymentDeadlineKind);
-        AppendStageValue(payload, isNew, "payment_duration", stage.Original.PaymentDuration, stage.PaymentDuration);
-        AppendStageDate(payload, isNew, "payment_deadline_at", stage.Original.PaymentDeadlineAt, stage.PaymentDeadlineAt);
+        if (stagePayment)
+        {
+            var payment = PaymentEditPayloadBuilder.Build(stage.Payment);
+            if (payment.Count > 0)
+            {
+                payload["payment_attributes"] = payment;
+            }
+        }
 
         var tasksDelta = StageCommerEditPayloadBuilder.BuildTaskAttributesDelta(stage);
         if (tasksDelta.Count > 0)

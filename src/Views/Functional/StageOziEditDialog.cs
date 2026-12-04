@@ -1,4 +1,5 @@
 using CbsContractsDesktopClient.Models.References;
+using System.Collections.ObjectModel;
 using CbsContractsDesktopClient.Models.Shell;
 using CbsContractsDesktopClient.Models.Table;
 using CbsContractsDesktopClient.Services;
@@ -33,6 +34,9 @@ public sealed class StageOziEditDialog : AppEditDialog
         WorkflowStatusIds.Closed
     };
 
+    private PaymentEditState Payment =>
+        (_contract ?? throw new InvalidOperationException("Payment display requires a contract edit state.")).GetPayment(_stage);
+
     private StageEditState _stage;
     private ContractEditState? _contract;
     private readonly IReadOnlyList<CbsTableFilterOptionDefinition> _statusOptions;
@@ -60,6 +64,7 @@ public sealed class StageOziEditDialog : AppEditDialog
     private readonly CommentBox _commentsBox = BuildCommentsBox();
     private readonly StageOziEditView _view = new();
     private readonly TreeView _branchesTree = new();
+    private readonly ObservableCollection<ContractStageTreeItem> _stageBranches = [];
     private bool _isApplyingBusinessLogic;
     private bool _businessLogicHandlersAttached;
 
@@ -177,7 +182,6 @@ public sealed class StageOziEditDialog : AppEditDialog
 
     private void InitializeStaticView()
     {
-        _view.ContractTitleSlot.Content = BuildDialogSectionTitle(RequireContract().GetSectionTitle());
         _view.ExternalNumberValue.Text = FormatSummaryValue(_contract?.ExternalNumber ?? string.Empty);
         _view.ContragentValue.Text = FormatSummaryValue(_contract?.ContragentName ?? string.Empty);
         _view.ContractCostValue.Text = FormatSummaryValue(FormatMoney(_contract?.Cost));
@@ -222,6 +226,11 @@ public sealed class StageOziEditDialog : AppEditDialog
         _branchesTree.MinHeight = 260;
         _branchesTree.ItemTemplate = (DataTemplate?)_view.Resources["StageTreeItemTemplate"];
         _view.BranchesSlot.Content = _branchesTree;
+        _stageBranches.Add(new ContractStageTreeItem(
+            BuildBranchHeader("Комментарии"),
+            [new ContractStageTreeItem(BuildCommentsBranchContent())],
+            isExpanded: true));
+        _branchesTree.ItemsSource = _stageBranches;
         _commentBox.PlaceholderText = "Комментарий";
         _commentBox.KeyDown += CommentBox_KeyDown;
         AttachBusinessLogicHandlers();
@@ -349,21 +358,17 @@ public sealed class StageOziEditDialog : AppEditDialog
         _commentsBox.Comments = _stage.Id > 0
             ? _commentWorkflow.ReadStageComments(_stage.Id)
             : [];
-        _branchesTree.ItemsSource = null;
-        _branchesTree.ItemsSource = new List<ContractStageTreeItem>
-        {
-            new ContractStageTreeItem(
-                BuildBranchHeader("Комментарии"),
-                [new ContractStageTreeItem(BuildCommentsBranchContent())],
-                isExpanded: true),
-            new ContractStageTreeItem(
+        if (_stageBranches.Count == 2) _stageBranches.RemoveAt(1);
+        var hasSupply = _stage.TaskKind.Code is "20" or "00";
+        _stageBranches[0].IsExpanded = !hasSupply;
+        if (hasSupply)
+            _stageBranches.Add(new ContractStageTreeItem(
                 BuildBranchHeader("Поставка"),
                 [
                     new ContractStageTreeItem(
                         BuildSupplyBranchContent(),
                         contentMargin: new Thickness(-56, 0, 0, 0))
-                ])
-        };
+                ], isExpanded: true));
     }
 
     private FrameworkElement BuildCommentsBranchContent()
@@ -504,7 +509,8 @@ public sealed class StageOziEditDialog : AppEditDialog
         UpdateStageTitle();
         UpdateStageNavigationButtons();
         _view.StartAtValue.Text = FormatSummaryValue(FormatDisplayDate(_stage.StartAt));
-        _view.PrepaymentValue.Text = FormatSummaryValue(FormatDisplayDate(_stage.PrepaymentAt ?? _stage.PaymentAt));
+        _view.RenderPaymentDate(RequireContract().StagePayment,
+            FormatSummaryValue(FormatDisplayDate(Payment.PrepaymentAt ?? Payment.PaymentAt)));
         _view.DeadlineAtValue.Text = FormatSummaryValue(FormatDisplayDate(_stage.DeadlineAt));
         _view.TasksValue.Text = FormatSummaryValue(BuildTasksText());
     }
@@ -512,6 +518,15 @@ public sealed class StageOziEditDialog : AppEditDialog
     private void UpdateContractSummaryPanel()
     {
         var contract = RequireContract();
+        _view.ContractTitleValue.Inlines.Clear();
+        _view.ContractTitleValue.Inlines.Add(new Run { Text = contract.GetSectionTitle() });
+        if (contract.StagePayment)
+            _view.ContractTitleValue.Inlines.Add(new Run
+            {
+                Text = " - оплата поэтапная",
+                FontStyle = Windows.UI.Text.FontStyle.Italic,
+                FontWeight = Microsoft.UI.Text.FontWeights.Normal
+            });
         _view.SignedAtValue.Text = FormatSummaryValue(FormatDisplayDate(contract.SignedAt));
         _view.ContractClosedAtValue.Text = FormatSummaryValue(FormatDisplayDate(contract.ClosedAt));
         _view.ContractStatusSlot.Content = BuildStatusBadge(
@@ -815,6 +830,7 @@ public sealed class StageOziEditDialog : AppEditDialog
         }
         catch (Exception ex)
         {
+            DiagnosticsFileLogger.AppendLine($"StageOziEditDialog.RequestNavigation: {ex}");
             ShowErrorInfo(ex.Message);
         }
     }

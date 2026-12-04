@@ -7,6 +7,12 @@
     xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
     mc:Ignorable="d">
     <UserControl.Resources>
+        <Style TargetType="TextBox" BasedOn="{StaticResource DefaultTextBoxStyle}">
+            <Setter Property="Padding" Value="6,1,6,1"/>
+            <Setter Property="VerticalAlignment" Value="Center"/>
+            <Setter Property="MinWidth" Value="0"/>
+            <Setter Property="FontWeight" Value="Normal"/>
+        </Style>
         <DataTemplate x:Key="StageTreeItemTemplate">
             <ContentControl
                 Margin="{Binding Content.ContentMargin}"
@@ -104,20 +110,41 @@
                         <RowDefinition Height="Auto" />
                     </Grid.RowDefinitions>
                     <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" />
                         <ColumnDefinition Width="640" />
                         <ColumnDefinition Width="Auto" />
                         <ColumnDefinition Width="*" />
                     </Grid.ColumnDefinitions>
 
-                    <TextBlock FontSize="12" Text="Комментарий контракта" />
+                    <StackPanel
+                        Grid.Row="1"
+                        VerticalAlignment="Center"
+                        Orientation="Horizontal"
+                        Spacing="3">
+                        <CheckBox
+                            x:Name="StagePaymentCheckBox"
+                            MinWidth="0"
+                            MinHeight="0"
+                            Margin="0"
+                            Padding="0"
+                            HorizontalAlignment="Left"
+                            VerticalAlignment="Center" />
+                        <TextBlock
+                            VerticalAlignment="Center"
+                            FontWeight="Normal"
+                            Text="Поэтапная оплата" />
+                    </StackPanel>
+
+                    <TextBlock Grid.Column="1" FontSize="12" Text="Комментарий контракта" />
                     <ContentControl
                         x:Name="CommentHost"
                         Grid.Row="1"
+                        Grid.Column="1"
                         HorizontalContentAlignment="Stretch" />
                     <ContentControl
                         x:Name="ResetChangesHost"
                         Grid.Row="1"
-                        Grid.Column="1" />
+                        Grid.Column="2" />
                 </Grid>
             </StackPanel>
         </Border>
@@ -251,6 +278,27 @@
                     </Border>
                 </TabViewItem>
 
+                <TabViewItem x:Name="PaymentTab" IsClosable="False">
+                    <TabViewItem.Header>
+                        <Border Padding="8,2,8,2" Background="#e2d0ec">
+                            <TextBlock Text="Оплата" TextWrapping="NoWrap"/>
+                        </Border>
+                    </TabViewItem.Header>
+                    <TabViewItem.Resources>
+                        <SolidColorBrush x:Key="TabViewItemHeaderBackground" Color="#e2d0ec"/>
+                        <SolidColorBrush x:Key="TabViewItemHeaderBackgroundSelected" Color="#e2d0ec"/>
+                        <SolidColorBrush x:Key="TabViewItemHeaderBackgroundPointerOver" Color="#e2d0ec"/>
+                        <SolidColorBrush x:Key="TabViewItemHeaderBackgroundPressed" Color="#e2d0ec"/>
+                        <SolidColorBrush x:Key="TabViewItemHeaderBackgroundDisabled" Color="#e2d0ec"/>
+                        <SolidColorBrush x:Key="TabViewItemBorderBrush" Color="#e2d0ec"/>
+                        <SolidColorBrush x:Key="TabViewSelectedItemBorderBrush" Color="#e2d0ec"/>
+                    </TabViewItem.Resources>
+                    <Border Background="#e2d0ec">
+                        <ScrollViewer HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto">
+                            <functional:ContractPaymentEditorView x:Name="PaymentEditor" Margin="8"/>
+                        </ScrollViewer>
+                    </Border>
+                </TabViewItem>
                 <TabViewItem x:Name="StagesTab">
                     <TabViewItem.Header>
                         <Border Padding="8,2,8,2" Background="#EFFFF2">

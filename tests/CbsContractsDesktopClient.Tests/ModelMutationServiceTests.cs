@@ -1,4 +1,4 @@
-﻿using System.Net;
+using System.Net;
 using System.Net.Http;
 using System.Reflection;
 using System.Text;
@@ -166,19 +166,16 @@ public sealed class ModelMutationServiceTests
             ("task_kind.id", 1L),
             ("task_kind.name", "Контрольная проверка"),
             ("task_kind.code", "01"),
-            ("payment_at", "Fri Jun 19 2026"),
-            ("prepayment_at", "Wed Jun 17 2026"),
-            ("invoice_at", "Wed Jun 17 2026"),
-            ("funded_at", "Fri Jun 19 2026"),
-            ("is_funded", false),
+            ("payment", new { id = 77L, list_key = (string?)null,
+                payment_at = "Fri Jun 19 2026", prepayment_at = "Wed Jun 17 2026",
+                invoice_at = "Wed Jun 17 2026", funded_at = "Fri Jun 19 2026",
+                is_funded = false, payment_deadline_at = "Sun Jul 05 2026",
+                payment_deadline_kind = "w_days", payment_duration = 12, description = (string?)null }),
             ("start_at", "Fri Jun 19 2026"),
             ("deadline_at", "Wed Jul 01 2026"),
-            ("payment_deadline_at", "Sun Jul 05 2026"),
-            ("payment_deadline_kind", "w_days"),
-            ("payment_duration", 12),
-            ("duration", 12)));
+            ("duration", 12)), stagePayment: true);
         var contract = ContractEditState.FromRow(CreateRow(
-            ("id", 6367L),
+            ("id", 6367L), ("stages", Array.Empty<object>()), ("stage_payment", true), ("is_funded", false), ("funded_at", null), ("payment", null),
             ("name", "05/26/002"),
             ("status_id", 5L),
             ("status.name", "Подписан"),
@@ -186,18 +183,18 @@ public sealed class ModelMutationServiceTests
             ("external_number", "аварп"),
             ("contract_responsibles", Array.Empty<object>())));
 
-        stage.PaymentAt = new DateTimeOffset(2026, 6, 20, 0, 0, 0, TimeSpan.Zero);
-        stage.InvoiceAt = new DateTimeOffset(2026, 6, 18, 0, 0, 0, TimeSpan.Zero);
-        stage.FundedAt = new DateTimeOffset(2026, 6, 20, 0, 0, 0, TimeSpan.Zero);
-        stage.IsFunded = true;
-        stage.PaymentDeadlineAt = new DateTimeOffset(2026, 7, 6, 0, 0, 0, TimeSpan.Zero);
+        stage.Payment.PaymentAt = new DateTimeOffset(2026, 6, 20, 0, 0, 0, TimeSpan.Zero);
+        stage.Payment.InvoiceAt = new DateTimeOffset(2026, 6, 18, 0, 0, 0, TimeSpan.Zero);
+        stage.Payment.FundedAt = new DateTimeOffset(2026, 6, 20, 0, 0, 0, TimeSpan.Zero);
+        stage.Payment.IsFunded = true;
+        stage.Payment.PaymentDeadlineAt = new DateTimeOffset(2026, 7, 6, 0, 0, 0, TimeSpan.Zero);
 
         await service.UpdateAsync(
             "Stage",
             StageFinEditPayloadBuilder.BuildForUpdate(stage, string.Empty, null));
         await service.UpdateAsync(
             "Contract",
-            contract!.BuildExternalNumberPayload("аварп4"));
+            contract!.BuildFinancialPayload("аварп4"));
 
         Assert.Collection(
             capturedRequests,
@@ -206,7 +203,7 @@ public sealed class ModelMutationServiceTests
                 Assert.Equal(HttpMethod.Put, stageRequest.Method);
                 Assert.Equal("http://localhost/model/Stage/6388", stageRequest.Uri);
                 Assert.Equal(
-                    """{"data_set":"item","Stage":{"id":6388,"list_key":"1fc89df1-8229-4c1d-8046-c4fd1311f4a4","payment_at":"Sat Jun 20 2026","invoice_at":"Thu Jun 18 2026","funded_at":"Sat Jun 20 2026","is_funded":true,"payment_deadline_at":"Mon Jul 06 2026"}}""",
+                    """{"data_set":"item","Stage":{"id":6388,"list_key":"1fc89df1-8229-4c1d-8046-c4fd1311f4a4","payment_attributes":{"id":77,"payment_at":"Sat Jun 20 2026","invoice_at":"Thu Jun 18 2026","payment_deadline_at":"Mon Jul 06 2026","is_funded":true,"funded_at":"Sat Jun 20 2026"}}}""",
                     stageRequest.Body);
             },
             contractRequest =>

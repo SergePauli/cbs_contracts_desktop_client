@@ -10,7 +10,7 @@ namespace CbsContractsDesktopClient.Models.Shell
             SelectedRecordText = string.Empty,
             SelectedRecordTasksText = string.Empty,
             SelectedRecordPerformersText = string.Empty,
-            VersionText = "v1.1.3"
+            VersionText = "v1.2.0"
         };
 
         public string DepartmentOrRole { get; init; } = string.Empty;

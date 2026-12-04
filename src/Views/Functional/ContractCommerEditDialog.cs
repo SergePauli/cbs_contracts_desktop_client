@@ -1,4 +1,4 @@
-using System.Collections.ObjectModel;
+﻿using System.Collections.ObjectModel;
 using System.Diagnostics;
 using System.Globalization;
 using System.Text.Json;
@@ -77,6 +77,10 @@ namespace CbsContractsDesktopClient.Views.Functional
             _workflowStore.ContractRevisionEditStates
                 .Where(static revision => revision.Priority > 0 && !revision.IsDestroyed)
                 .ToList();
+
+        private PaymentEditState GetPayment(StageEditState stage) =>
+            (_workflowStore.SelectedContractEditState
+                ?? throw new InvalidOperationException("Payment editing requires a contract edit state.")).GetPayment(stage);
 
         private IReadOnlyList<StageEditState> StageEditors => _workflowStore.ContractStageEditStates
             .Where(static stage => !stage.IsDestroyed)
@@ -295,6 +299,7 @@ namespace CbsContractsDesktopClient.Views.Functional
             view.CommentSlot.Content = _commentBox;
             view.ResetChangesSlot.Content = _isCreateMode ? null : _resetChangesButton;
             PopulateContractTab(view);
+            ConfigureContractPaymentEditors(view);
             view.ToggleStagesExpansion.Click += (_, _) => ToggleAllStagesExpansion();
             InitializeStagesTree();
             view.RevisionsTabSlot.Content = BuildRevisionsTabContent();
@@ -302,9 +307,97 @@ namespace CbsContractsDesktopClient.Views.Functional
             return view;
         }
 
+        private bool _isUpdatingContractPaymentEditors;
+
+        private void ReadContractPaymentEditors(ContractCommerEditView view)
+        {
+            var contract = _workflowStore.SelectedContractEditState
+                ?? throw new InvalidOperationException("Payment tab requires a contract edit state.");
+            var payment = contract.Payment;
+            var fields = view.PaymentFields;
+            _isUpdatingContractPaymentEditors = true;
+            try
+            {
+                view.PaymentTabItem.Visibility = contract.StagePayment ? Visibility.Collapsed : Visibility.Visible;
+                if (contract.StagePayment && ReferenceEquals(view.Tabs.SelectedItem, view.PaymentTabItem))
+                    view.Tabs.SelectedItem = view.ContractTabItem;
+                var options = PaymentDeadlineKindOptions();
+                fields.Kind.DisplayMemberPath = nameof(EnumSelectOption.Label);
+                fields.Kind.TextMemberPath = nameof(EnumSelectOption.Label);
+                fields.Kind.MatchMemberPath = nameof(EnumSelectOption.Key);
+                fields.Kind.ItemsSource = options;
+                fields.Kind.SelectedItem = options.FirstOrDefault(option => option.Key == payment.PaymentDeadlineKind);
+                SyncNumberText(fields.Duration, payment.PaymentDuration);
+                fields.Deadline.Date = payment.PaymentDeadlineAt;
+                fields.Description.Text = payment.Description ?? string.Empty;
+                fields.Invoice.Text = payment.InvoiceAt?.ToString("dd.MM.yyyy") ?? string.Empty;
+                fields.Prepayment.Text = payment.PrepaymentAt?.ToString("dd.MM.yyyy") ?? string.Empty;
+                fields.Payment.Text = payment.PaymentAt?.ToString("dd.MM.yyyy") ?? string.Empty;
+                fields.IsFunded.Text = payment.HasPersistedRecord ? (payment.IsFunded ? "Да" : "Нет") : string.Empty;
+                fields.Funded.Text = payment.FundedAt?.ToString("dd.MM.yyyy") ?? string.Empty;
+                var manual = StageDeadlineBusinessRules.IsPaymentDeadlineManualMode(payment.PaymentDeadlineKind);
+                fields.Duration.IsReadOnly = manual;
+                fields.Duration.IsTabStop = !manual;
+                fields.Deadline.IsReadOnly = !manual;
+                fields.Deadline.IsTabStop = manual;
+            }
+            finally
+            {
+                _isUpdatingContractPaymentEditors = false;
+            }
+        }
+
+        private void ConfigureContractPaymentEditors(ContractCommerEditView view)
+        {
+            var fields = view.PaymentFields;
+            fields.Kind.SelectionChanged += (_, _) =>
+            {
+                if (_isUpdatingContractPaymentEditors) return;
+                var payment = (_workflowStore.SelectedContractEditState
+                    ?? throw new InvalidOperationException("Payment editing requires a contract edit state.")).Payment;
+                payment.PaymentDeadlineKind = GetSelectedDropdownKey(fields.Kind);
+                UpdateContractPaymentDeadline(view, payment);
+            };
+            fields.Duration.TextChanged += (_, _) =>
+            {
+                if (_isUpdatingContractPaymentEditors) return;
+                var payment = (_workflowStore.SelectedContractEditState
+                    ?? throw new InvalidOperationException("Payment editing requires a contract edit state.")).Payment;
+                payment.PaymentDuration = TryGetInt(fields.Duration.Text);
+                UpdateContractPaymentDeadline(view, payment);
+            };
+            fields.Deadline.DateChanged += (_, args) =>
+            {
+                if (!_isUpdatingContractPaymentEditors)
+                    (_workflowStore.SelectedContractEditState
+                        ?? throw new InvalidOperationException("Payment editing requires a contract edit state.")).Payment.PaymentDeadlineAt = args.NewDate;
+            };
+            fields.Description.TextChanged += (_, _) =>
+            {
+                if (!_isUpdatingContractPaymentEditors)
+                    (_workflowStore.SelectedContractEditState
+                        ?? throw new InvalidOperationException("Payment editing requires a contract edit state.")).Payment.Description = NormalizeEditorText(fields.Description.Text);
+            };
+        }
+
+        private void UpdateContractPaymentDeadline(ContractCommerEditView view, PaymentEditState payment)
+        {
+            if (StageDeadlineBusinessRules.ShouldClearPaymentDuration(payment.PaymentDeadlineKind, payment.PaymentDuration))
+                payment.PaymentDuration = null;
+            var deadline = StageDeadlineBusinessRules.CalculatePaymentDeadline(
+                payment.PaymentDeadlineKind, payment.FundedAt, payment.PaymentDuration, _holidays);
+            if (deadline is not null)
+                payment.PaymentDeadlineAt = deadline;
+            else if (payment.PaymentDuration is null && payment.FundedAt is not null
+                && payment.Original.PaymentDeadlineAt is null
+                && !StageDeadlineBusinessRules.IsPaymentDeadlineManualMode(payment.PaymentDeadlineKind))
+                payment.PaymentDeadlineAt = null;
+            ReadContractPaymentEditors(view);
+        }
+
         private void PopulateContractTab(ContractCommerEditView view)
         {
-            ResetMainTabEditorsFromContract();
+            ResetMainTabEditorsFromContract(view);
             ConfigureMainTabEditors();
 
             view.GovernmentalSlot.Content = BuildInputLineCheckBox(_governmentalBox, "ГосКонтракт");
@@ -1128,6 +1221,8 @@ namespace CbsContractsDesktopClient.Views.Functional
 
         private void ResetEditorsFromContract()
         {
+            (_workflowStore.SelectedContractEditState
+                ?? throw new InvalidOperationException("Reset requires a contract edit state.")).Payment.RestoreOriginal();
             ResetTaskKindFromContract();
             _yearBox.Text = ((TryGetLong(_contract.GetValue("year")) ?? DateTime.Now.Year) % 100).ToString("00");
             _orderBox.Text = TryGetLong(_contract.GetValue("order")) is long order
@@ -1144,16 +1239,20 @@ namespace CbsContractsDesktopClient.Views.Functional
             ConfigureStatusCombo();
             _signedAtEditor.Date = AppFormatters.ParseDate(_contract.GetValue("signed_at"));
             _commentBox.Text = string.Empty;
-            ResetMainTabEditorsFromContract();
             ResetStageEditorsFromContract();
+            ResetMainTabEditorsFromContract(_view
+                ?? throw new InvalidOperationException("Contract editor view must exist before resetting inputs."));
             RefreshContractCostBox();
             RefreshStagesStack();
             ResetRevisionEditorsFromContract();
             RefreshRevisionsStack();
         }
 
-        private void ResetMainTabEditorsFromContract()
+        private void ResetMainTabEditorsFromContract(ContractCommerEditView view)
         {
+            ReadContractPaymentEditors(view);
+            view.StagePaymentToggle.IsChecked = (_workflowStore.SelectedContractEditState
+                ?? throw new InvalidOperationException("Contract edit state must exist before populating inputs.")).StagePayment;
             _governmentalBox.IsChecked = TryGetBool(_contract.GetValue("governmental")) == true;
             _externalNumberBox.Text = GetText(_contract, "external_number") ?? string.Empty;
             _deadlineAtEditor.Date = AppFormatters.ParseDate(_contract.GetValue("deadline_at"));
@@ -1691,15 +1790,16 @@ namespace CbsContractsDesktopClient.Views.Functional
             var diagnosticContext = $"ContractCommerEditDialog.BuildStageSection contract={_contract.GetValue("id")} stage={stage.Id} priority={stage.Priority} expanded={stage.Used}";
             DiagnosticsFileLogger.AppendLine($"[{DateTimeOffset.Now:HH:mm:ss.fff}] {diagnosticContext} BEGIN");
             var view = new ContractStageEditorView { DataContext = stage };
+            view.SetPaymentVisibility((_workflowStore.SelectedContractEditState
+                ?? throw new InvalidOperationException("Stage editor requires a contract edit state.")).StagePayment);
             _stageEditorViews.Add(stage, view);
             ConfigureStageTaskKindDropdown(view.TaskKind, stage, treeItem, supplyTreeItem);
             ConfigureStageStatusDropdown(view.Status, stage);
             ConfigureStageDeadlineKindDropdown(view.DeadlineKind, stage);
             ConfigureStagePaymentDeadlineKindDropdown(view.PaymentKind, stage);
             ConfigureStageDurationEditor(view.Duration, stage.Duration, value => stage.Duration = value);
-            ConfigureStageDurationEditor(view.PaymentDuration, stage.PaymentDuration, value => stage.PaymentDuration = value);
+            ConfigureStageDurationEditor(view.PaymentDuration, GetPayment(stage).PaymentDuration, value => GetPayment(stage).PaymentDuration = value);
             ConfigureStageCostEditor(view.Cost, stage);
-            ConfigureStageTasksMultiSelectEditor(view.Tasks, stage);
             ReadStageEditorValues(stage, view);
             view.Start.DateChanged += (_, args) =>
             {
@@ -1708,7 +1808,7 @@ namespace CbsContractsDesktopClient.Views.Functional
                 SyncStageDeadlineEditorsFromBusinessRules(stage, view.Start, view.Deadline, false);
             };
             view.Deadline.DateChanged += (_, args) => { if (!_isUpdatingStageEditors) stage.DeadlineAt = args.NewDate; };
-            view.PaymentDeadline.DateChanged += (_, args) => { if (!_isUpdatingStageEditors) stage.PaymentDeadlineAt = args.NewDate; };
+            view.PaymentDeadline.DateChanged += (_, args) => { if (!_isUpdatingStageEditors) GetPayment(stage).PaymentDeadlineAt = args.NewDate; };
             view.TaskKind.TabTarget = view.Status;
             view.Status.TabTarget = view.DeadlineKind;
             view.DeadlineKind.OnTab = (dropdown, args) => StageDeadlineKind_OnTab(dropdown, stage, view.Start, view.Duration, view.Deadline, args);
@@ -1752,17 +1852,17 @@ namespace CbsContractsDesktopClient.Views.Functional
             {
                 view.Start.Date = stage.StartAt;
                 view.Deadline.Date = stage.DeadlineAt;
-                view.Funded.Date = stage.FundedAt;
-                view.PaymentDeadline.Date = stage.PaymentDeadlineAt;
+                view.Funded.Date = GetPayment(stage).FundedAt;
+                view.PaymentDeadline.Date = GetPayment(stage).PaymentDeadlineAt;
                 SyncNumberText(view.Duration, stage.Duration);
-                SyncNumberText(view.PaymentDuration, stage.PaymentDuration);
+                SyncNumberText(view.PaymentDuration, GetPayment(stage).PaymentDuration);
                 view.Cost.Text = FormatMoneyInput(stage.Cost);
                 view.TaskKind.IsHitTestVisible = stage.Priority != 0;
                 view.TaskKind.IsTabStop = stage.Priority != 0;
                 view.TaskKind.SelectedItem = view.TaskKind.ItemsSource!.OfType<TaskKindSelectOption>().FirstOrDefault(option => option.Code == stage.TaskKind.Code);
                 view.Status.SelectedItem = view.Status.ItemsSource!.OfType<EnumSelectOption>().FirstOrDefault(option => stage.Status.Id is not null ? option.Value == stage.Status.Id : string.Equals(option.Label, stage.Status.Name, StringComparison.CurrentCultureIgnoreCase));
                 view.DeadlineKind.SelectedItem = view.DeadlineKind.ItemsSource!.OfType<EnumSelectOption>().FirstOrDefault(option => option.Key == stage.DeadlineKind);
-                view.PaymentKind.SelectedItem = view.PaymentKind.ItemsSource!.OfType<EnumSelectOption>().FirstOrDefault(option => option.Key == stage.PaymentDeadlineKind);
+                view.PaymentKind.SelectedItem = view.PaymentKind.ItemsSource!.OfType<EnumSelectOption>().FirstOrDefault(option => option.Key == GetPayment(stage).PaymentDeadlineKind);
                 view.RideOut.Text = FormatStageFlagText(stage.IsRideOut, stage.RideOutAt);
                 view.Completed.Text = FormatStageFlagText(stage.CompletedAt is not null, stage.CompletedAt);
                 view.Sended.Text = FormatStageFlagText(stage.IsSended, stage.SendedAt);
@@ -2302,11 +2402,11 @@ namespace CbsContractsDesktopClient.Views.Functional
 
         private void ConfigureStagePaymentDeadlineKindDropdown(Dropdown dropdown, StageEditState stage)
         {
-            ConfigureEnumDropdown(dropdown, PaymentDeadlineKindOptions(), stage.PaymentDeadlineKind);
+            ConfigureEnumDropdown(dropdown, PaymentDeadlineKindOptions(), GetPayment(stage).PaymentDeadlineKind);
             dropdown.SelectionChanged += (_, _) =>
             {
                 if (_isUpdatingStageEditors) return;
-                stage.PaymentDeadlineKind = GetSelectedDropdownKey(dropdown);
+                GetPayment(stage).PaymentDeadlineKind = GetSelectedDropdownKey(dropdown);
             };
 
         }
@@ -2320,10 +2420,10 @@ namespace CbsContractsDesktopClient.Views.Functional
         {
             dropdown.CloseDropDown();
             dropdown.CommitText();
-            stage.PaymentDeadlineKind = GetSelectedDropdownKey(dropdown);
+            GetPayment(stage).PaymentDeadlineKind = GetSelectedDropdownKey(dropdown);
             ApplyStagePaymentDeadlineMode(stage, durationEditor, deadlineEditor);
             SyncStagePaymentDeadlineEditorsFromBusinessRules(stage, durationEditor, deadlineEditor);
-            if (IsStagePaymentCalendarPlanMode(stage.PaymentDeadlineKind))
+            if (IsStagePaymentCalendarPlanMode(GetPayment(stage).PaymentDeadlineKind))
             {
                 DispatcherQueue.TryEnqueue(() => deadlineEditor.FocusInput());
             }
@@ -2339,12 +2439,12 @@ namespace CbsContractsDesktopClient.Views.Functional
             args.Handled = true;
         }
 
-        private static void ApplyStagePaymentDeadlineMode(
+        private void ApplyStagePaymentDeadlineMode(
             StageEditState stage,
             TextBox durationEditor,
             CalendarInput deadlineEditor)
         {
-            var isCalendarPlan = IsStagePaymentCalendarPlanMode(stage.PaymentDeadlineKind);
+            var isCalendarPlan = IsStagePaymentCalendarPlanMode(GetPayment(stage).PaymentDeadlineKind);
             durationEditor.IsReadOnly = isCalendarPlan;
             durationEditor.IsTabStop = !isCalendarPlan;
             deadlineEditor.IsReadOnly = !isCalendarPlan;
@@ -2408,8 +2508,8 @@ namespace CbsContractsDesktopClient.Views.Functional
             CalendarInput deadlineEditor)
         {
             ApplyStagePaymentDeadlineBusinessLogic(stage);
-            SyncNumberText(durationEditor, stage.PaymentDuration);
-            deadlineEditor.Date = stage.PaymentDeadlineAt;
+            SyncNumberText(durationEditor, GetPayment(stage).PaymentDuration);
+            deadlineEditor.Date = GetPayment(stage).PaymentDeadlineAt;
         }
 
         private void ApplyStageDeadlineBusinessLogic(StageEditState stage, bool applyInitialStart)
@@ -2435,7 +2535,7 @@ namespace CbsContractsDesktopClient.Views.Functional
         {
             if (StageDeadlineBusinessRules.IsPaymentBasedDeadlineMode(stage.DeadlineKind))
             {
-                stage.StartAt = stage.PaymentBaseDate;
+                stage.StartAt = GetPayment(stage).BaseDate;
                 return;
             }
 
@@ -2444,7 +2544,7 @@ namespace CbsContractsDesktopClient.Views.Functional
                 stage.StartAt,
                 stage.DeadlineKind,
                 _signedAtEditor.Date,
-                stage.PaymentBaseDate);
+                GetPayment(stage).BaseDate);
 
             if (nextStart is not null)
             {
@@ -2455,29 +2555,29 @@ namespace CbsContractsDesktopClient.Views.Functional
         private void ApplyStagePaymentDeadlineBusinessLogic(StageEditState stage)
         {
             var paymentDeadline = StageDeadlineBusinessRules.CalculatePaymentDeadline(
-                stage.PaymentDeadlineKind,
-                stage.FundedAt,
-                stage.PaymentDuration,
+                GetPayment(stage).PaymentDeadlineKind,
+                GetPayment(stage).FundedAt,
+                GetPayment(stage).PaymentDuration,
                 _holidays);
 
             if (paymentDeadline is not null)
             {
-                stage.PaymentDeadlineAt = paymentDeadline;
+                GetPayment(stage).PaymentDeadlineAt = paymentDeadline;
                 return;
             }
 
-            if (StageDeadlineBusinessRules.ShouldClearPaymentDuration(stage.PaymentDeadlineKind, stage.PaymentDuration))
+            if (StageDeadlineBusinessRules.ShouldClearPaymentDuration(GetPayment(stage).PaymentDeadlineKind, GetPayment(stage).PaymentDuration))
             {
-                stage.PaymentDuration = null;
+                GetPayment(stage).PaymentDuration = null;
                 return;
             }
 
-            if (stage.PaymentDuration is null
-                && stage.FundedAt is not null
-                && stage.Original.PaymentDeadlineAt is null
-                && !StageDeadlineBusinessRules.IsPaymentDeadlineManualMode(stage.PaymentDeadlineKind))
+            if (GetPayment(stage).PaymentDuration is null
+                && GetPayment(stage).FundedAt is not null
+                && GetPayment(stage).Original.PaymentDeadlineAt is null
+                && !StageDeadlineBusinessRules.IsPaymentDeadlineManualMode(GetPayment(stage).PaymentDeadlineKind))
             {
-                stage.PaymentDeadlineAt = null;
+                GetPayment(stage).PaymentDeadlineAt = null;
             }
         }
 
@@ -2571,37 +2671,6 @@ namespace CbsContractsDesktopClient.Views.Functional
                 RefreshContractCostBox();
             };
 
-        }
-
-        private void ConfigureStageTasksMultiSelectEditor(MultiSelect multiSelect, StageEditState stage)
-        {
-            var taskRecords = stage.Tasks
-                .Select(static task => new StageTaskRecord(task.Id, task.ListKey, task.TaskKindId, task.Name ?? string.Empty))
-                .ToList();
-            var selectedTaskKindIds = taskRecords
-                .Select(static task => task.TaskKindId)
-                .Where(static id => id is not null)
-                .Select(static id => id!.Value)
-                .ToHashSet();
-            var taskOptions = StageContractTaskDialogControls.CreateTaskOptions(_stageTaskKindItems, taskRecords);
-            StageContractTaskDialogControls.ConfigureTasksMultiSelect(
-                multiSelect,
-                taskOptions,
-                selectedTaskKindIds,
-                (_, args) =>
-                {
-                    StageContractTaskDialogControls.UpdateSelectedTaskKindIds(selectedTaskKindIds, args);
-                    stage.Tasks = taskOptions
-                        .Where(option => selectedTaskKindIds.Contains(option.TaskKindId))
-                        .Select(option =>
-                        {
-                            var existing = taskRecords.FirstOrDefault(task => task.TaskKindId == option.TaskKindId);
-                            return existing is null
-                                ? new StageTaskEditState(null, null, option.TaskKindId, option.Name)
-                                : new StageTaskEditState(existing.Id, existing.ListKey, option.TaskKindId, option.Name);
-                        })
-                        .ToList();
-                });
         }
 
         private void RefreshContractCostBox()

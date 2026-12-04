@@ -1,5 +1,11 @@
 use utf-8 for reading, file creation, or updates
 
+Build output rules:
+- Keep generated `artifacts`, `bin`, and `obj` directories excluded from MSBuild default items in the application and referenced UI library. For isolated verification builds, set BOTH OutputPath and OutDir to the same absolute directory under the workspace's excluded `bin` directory. Setting OutDir alone can leave WinUI XBF output in the normal Debug directory beside an older DLL, breaking XAML connection IDs at runtime. Do not use relative `OutDir=artifacts/...`, which is propagated to referenced projects and can recursively copy generated content into later builds. Never mix DLL and XBF files from different builds.
+
+Release 1.2.0 branch context:
+- Only when the current Git branch is `codex/payment-model-migration`, read and follow [docs/Release-1.2.0-Payment-Plan.md](docs/Release-1.2.0-Payment-Plan.md) before working on payment changes. It records the approved plan, ownership boundaries, implementation order, and unresolved API/business decisions. Keep its progress and agreed decisions current. This branch-specific context does not apply on other branches.
+
 Workflow rules:
 - Changes to WorkflowStatusIds (including status constants and the StageStatusIds/ContractStatusIds sets) require separate explicit user approval before editing. Reading or using the existing definitions in business logic, dialogs, filters, and tests does not require this approval. Do not ask again for a change already explicitly approved in the current conversation.
 - Do not create or run new tests until the code changes are approved.
@@ -11,6 +17,8 @@ Workflow rules:
 - When constructing dialog grids, date input columns must have a fixed width everywhere; do not place date inputs in star-sized columns because that creates visual stair-step alignment defects.
 - Do not reduce input font size just to make forms denser. For compact inputs, calculate vertical padding from the relationship `control height - font size`; horizontal padding should be comparable to vertical padding or larger, never near-zero.
 - Form editor values, including TextBox, ComboBox, date, number, and similar input controls, must use normal font weight; do not make entered/editable field values bold.
+- Preserve the approved compact contract dialog layout: TextBox horizontal padding is 6 px and vertical padding is 1 px (`Padding="6,1,6,1"`). Use `VerticalAlignment="Center"` so taller neighboring buttons do not stretch inputs. In narrow fixed-width columns, set `MinWidth="0"` so the input stays within its column. Do not increase field heights or change these paddings without explicit layout approval.
+- When customizing a standard TextBox style, base it on `DefaultTextBoxStyle`; do not replace the standard template with an implicit style lacking BasedOn. Keep custom styles scoped to the owning dialog/editor, and check their effect on nested CalendarInput/Dropdown text boxes as well as ordinary fields. Preserve existing control templates, font size, compact density, and date column widths when changing payment UI.
 - Do not use the standard WinUI ComboBox in project UI. Use the custom Pauli.WinUiKit Dropdown control instead.
 - Do not add defensive fallbacks to code without approval; propose them first, explain the scenario they handle, and wait for confirmation.
 - Do not mask data contract violations with defensive fallbacks, nullable workarounds, or silent checks; throw an exception at the boundary where invalid data is detected.

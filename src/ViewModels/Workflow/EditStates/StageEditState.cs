@@ -8,10 +8,12 @@ namespace CbsContractsDesktopClient.ViewModels.Workflow.EditStates;
 public sealed class StageEditState : IEditState
 {
     private readonly List<PendingAuditEntry> _pendingAuditEntries = [];
+    private bool _paymentStatusChangedAutomatically;
 
     private StageEditState(StageEditStateSnapshot original)
     {
         Original = original;
+        Payment = new PaymentEditState(original.Payment);
         RestoreOriginal();
     }
 
@@ -45,21 +47,7 @@ public sealed class StageEditState : IEditState
 
     public DateTimeOffset? CompletedAt { get; set; }
 
-    public string? PaymentDeadlineKind { get; set; }
-
-    public int? PaymentDuration { get; set; }
-
-    public DateTimeOffset? PaymentDeadlineAt { get; set; }
-
-    public DateTimeOffset? PaymentAt { get; set; }
-
-    public DateTimeOffset? PrepaymentAt { get; set; }
-
-    public DateTimeOffset? InvoiceAt { get; set; }
-
-    public DateTimeOffset? FundedAt { get; set; }
-
-    public bool IsFunded { get; set; }
+    public PaymentEditState Payment { get; }
 
     public bool? IsRideOut { get; set; }
 
@@ -83,14 +71,12 @@ public sealed class StageEditState : IEditState
 
     public IReadOnlyList<PendingAuditEntry> PendingAuditEntries => _pendingAuditEntries;
 
-    public DateTimeOffset? PaymentBaseDate => PrepaymentAt ?? PaymentAt;
-
     public bool HasChanges =>
         IsDestroyed
         || HasStatusChanges
         || HasCommercialIdentityChanges
         || HasDeadlineRuleChanges
-        || HasFinancialChanges
+        || Payment.HasChanges
         || HasOziChanges
         || !SameDate(ClosedAt, Original.ClosedAt);
 
@@ -108,16 +94,6 @@ public sealed class StageEditState : IEditState
         || !SameDate(StartAt, Original.StartAt)
         || !SameDate(DeadlineAt, Original.DeadlineAt);
 
-    public bool HasFinancialChanges =>
-        !string.Equals(PaymentDeadlineKind, Original.PaymentDeadlineKind, StringComparison.Ordinal)
-        || PaymentDuration != Original.PaymentDuration
-        || !SameDate(PaymentDeadlineAt, Original.PaymentDeadlineAt)
-        || !SameDate(PaymentAt, Original.PaymentAt)
-        || !SameDate(PrepaymentAt, Original.PrepaymentAt)
-        || !SameDate(InvoiceAt, Original.InvoiceAt)
-        || !SameDate(FundedAt, Original.FundedAt)
-        || IsFunded != Original.IsFunded;
-
     public bool HasOziChanges =>
         !SameDate(CompletedAt, Original.CompletedAt)
         || !SameDate(RideOutAt, Original.RideOutAt)
@@ -130,6 +106,7 @@ public sealed class StageEditState : IEditState
 
     public void RestoreOriginal()
     {
+        _paymentStatusChangedAutomatically = false;
         Id = Original.Id;
         ListKey = Original.ListKey;
         Name = Original.Name;
@@ -144,14 +121,7 @@ public sealed class StageEditState : IEditState
         DeadlineAt = Original.DeadlineAt;
         ClosedAt = Original.ClosedAt;
         CompletedAt = Original.CompletedAt;
-        PaymentDeadlineKind = Original.PaymentDeadlineKind;
-        PaymentDuration = Original.PaymentDuration;
-        PaymentDeadlineAt = Original.PaymentDeadlineAt;
-        PaymentAt = Original.PaymentAt;
-        PrepaymentAt = Original.PrepaymentAt;
-        InvoiceAt = Original.InvoiceAt;
-        FundedAt = Original.FundedAt;
-        IsFunded = Original.IsFunded;
+        Payment.RestoreOriginal();
         IsRideOut = Original.IsRideOut;
         RideOutAt = Original.RideOutAt;
         IsSended = Original.IsSended;
@@ -205,6 +175,23 @@ public sealed class StageEditState : IEditState
         }
 
         return ApplyInProgress();
+    }
+
+    public void UpdatePaymentDependencies(PaymentEditState payment, IReadOnlyList<CbsContractsDesktopClient.Shared.Dates.HolidayCalendarDay> holidays)
+    {
+        if (!StageDeadlineBusinessRules.IsPaymentBasedDeadlineMode(DeadlineKind)) return;
+        var restored = payment.PaymentAt?.Date == payment.Original.PaymentAt?.Date
+            && payment.PrepaymentAt?.Date == payment.Original.PrepaymentAt?.Date;
+        StartAt = restored ? Original.StartAt : payment.BaseDate;
+        DeadlineAt = restored ? Original.DeadlineAt
+            : StageDeadlineBusinessRules.CalculateDeadline(DeadlineKind, StartAt, Duration, holidays);
+        if ((restored || payment.BaseDate is null) && _paymentStatusChangedAutomatically)
+        {
+            Status = Original.Status;
+            _paymentStatusChangedAutomatically = false;
+        }
+        if (!restored && payment.BaseDate is not null && ApplyInProgressAfterPayment(payment.PaymentAt, payment.PrepaymentAt))
+            _paymentStatusChangedAutomatically = true;
     }
 
     private bool ApplyInProgress()
@@ -302,14 +289,9 @@ public sealed class StageEditState : IEditState
             Id,
             ListKey,
             Status.Id,
-            PaymentAt,
-            PrepaymentAt,
-            InvoiceAt,
-            FundedAt,
-            IsFunded,
+            Payment,
             StartAt,
             DeadlineAt,
-            PaymentDeadlineAt,
             comment,
             profileId);
     }
@@ -323,13 +305,11 @@ public sealed class StageEditState : IEditState
             Id,
             ListKey,
             Status.Id,
+            Payment,
             DeadlineKind,
             DeadlineAt,
             StartAt,
-            PaymentDeadlineKind,
-            PaymentDeadlineAt,
             Duration,
-            PaymentDuration,
             ClosedAt,
             selectedTaskKindIds,
             comment,
@@ -358,12 +338,14 @@ public sealed class StageEditState : IEditState
             profileId);
     }
 
-    public static StageEditState FromRow(TableDataRow row)
+    public static StageEditState FromRow(TableDataRow row, bool stagePayment)
     {
         ArgumentNullException.ThrowIfNull(row);
 
         var id = TryGetLong(row.GetValue("id"))
             ?? throw new InvalidOperationException("Stage edit row must contain id.");
+
+        var payment = PaymentEditStateSnapshot.Read(row, "Stage", stagePayment);
 
         return new StageEditState(new StageEditStateSnapshot(
             Id: id,
@@ -385,14 +367,6 @@ public sealed class StageEditState : IEditState
             DeadlineAt: AppFormatters.ParseDate(row.GetValue("deadline_at")),
             ClosedAt: AppFormatters.ParseDate(row.GetValue("closed_at")),
             CompletedAt: AppFormatters.ParseDate(row.GetValue("completed_at")),
-            PaymentDeadlineKind: row.GetValue("payment_deadline_kind")?.ToString(),
-            PaymentDuration: TryGetInt(row.GetValue("payment_duration")),
-            PaymentDeadlineAt: AppFormatters.ParseDate(row.GetValue("payment_deadline_at")),
-            PaymentAt: AppFormatters.ParseDate(row.GetValue("payment_at")),
-            PrepaymentAt: AppFormatters.ParseDate(row.GetValue("prepayment_at")),
-            InvoiceAt: AppFormatters.ParseDate(row.GetValue("invoice_at")),
-            FundedAt: AppFormatters.ParseDate(row.GetValue("funded_at")),
-            IsFunded: TryGetBool(row.GetValue("is_funded")) == true,
             IsRideOut: TryGetBool(row.GetValue("is_ride_out")),
             RideOutAt: AppFormatters.ParseDate(row.GetValue("ride_out_at")),
             IsSended: TryGetBool(row.GetValue("is_sended")),
@@ -400,7 +374,8 @@ public sealed class StageEditState : IEditState
             RegistryQuarter: TryGetInt(row.GetValue("registry_quarter")),
             RegistryYear: TryGetInt(row.GetValue("registry_year")),
             Tasks: ReadTasks(row),
-            Performers: ReadPerformers(row)));
+            Performers: ReadPerformers(row),
+            Payment: payment));
     }
 
     public static StageEditState CreateNew(int priority, bool used = false)
@@ -420,14 +395,6 @@ public sealed class StageEditState : IEditState
             DeadlineAt: null,
             ClosedAt: null,
             CompletedAt: null,
-            PaymentDeadlineKind: null,
-            PaymentDuration: null,
-            PaymentDeadlineAt: null,
-            PaymentAt: null,
-            PrepaymentAt: null,
-            InvoiceAt: null,
-            FundedAt: null,
-            IsFunded: false,
             IsRideOut: false,
             RideOutAt: null,
             IsSended: false,
@@ -519,14 +486,6 @@ public sealed record StageEditStateSnapshot(
     DateTimeOffset? DeadlineAt,
     DateTimeOffset? ClosedAt,
     DateTimeOffset? CompletedAt,
-    string? PaymentDeadlineKind,
-    int? PaymentDuration,
-    DateTimeOffset? PaymentDeadlineAt,
-    DateTimeOffset? PaymentAt,
-    DateTimeOffset? PrepaymentAt,
-    DateTimeOffset? InvoiceAt,
-    DateTimeOffset? FundedAt,
-    bool IsFunded,
     bool? IsRideOut,
     DateTimeOffset? RideOutAt,
     bool? IsSended,
@@ -534,4 +493,5 @@ public sealed record StageEditStateSnapshot(
     int? RegistryQuarter,
     int? RegistryYear,
     IReadOnlyList<StageTaskEditState> Tasks,
-    IReadOnlyList<StagePerformerEditState> Performers);
+    IReadOnlyList<StagePerformerEditState> Performers,
+    PaymentEditStateSnapshot? Payment = null);

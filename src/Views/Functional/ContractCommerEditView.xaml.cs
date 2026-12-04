@@ -58,11 +58,14 @@ public sealed partial class ContractCommerEditView : UserControl
     public ContentControl StatusSlot => StatusHost;
     public ContentControl SignedAtSlot => SignedAtHost;
     public ContentControl CostSlot => CostHost;
+    public CheckBox StagePaymentToggle => StagePaymentCheckBox;
     public ContentControl CommentSlot => CommentHost;
     public ContentControl ResetChangesSlot => ResetChangesHost;
 
     public TabView Tabs => ContractTabs;
     public TabViewItem ContractTabItem => ContractTab;
+    public TabViewItem PaymentTabItem => PaymentTab;
+    public ContractPaymentEditorView PaymentFields => PaymentEditor;
     public TabViewItem StagesTabItem => StagesTab;
     public TabViewItem RevisionsTabItem => RevisionsTab;
     public ContentControl GovernmentalSlot => GovernmentalHost;

@@ -36,9 +36,10 @@
             MaxWidth="820"
             HorizontalAlignment="Center"
             Spacing="12">
-            <ContentControl
-                x:Name="ContractTitleHost"
-                HorizontalAlignment="Center" />
+            <TextBlock x:Name="ContractTitleText" HorizontalAlignment="Center"
+                       FontSize="14" LineHeight="18" FontWeight="SemiBold"
+                       Foreground="{StaticResource ShellPrimaryTextBrush}"
+                       TextAlignment="Center" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis"/>
 
             <Grid ColumnSpacing="42" RowSpacing="6">
                 <Grid.ColumnDefinitions>
@@ -71,6 +72,14 @@
                         <TextBlock Text="Дата подписания" Foreground="{StaticResource ShellSecondaryTextBrush}" />
                         <TextBlock x:Name="SignedAtText" Grid.Column="1" FontWeight="SemiBold" TextWrapping="Wrap" />
                     </Grid>
+                    <Grid x:Name="ContractPaymentDateRow" ColumnSpacing="8">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="135"/>
+                            <ColumnDefinition Width="*"/>
+                        </Grid.ColumnDefinitions>
+                        <TextBlock Text="Предоплата / оплата" Foreground="{StaticResource ShellSecondaryTextBrush}"/>
+                        <TextBlock x:Name="ContractPaymentDateText" Grid.Column="1" FontWeight="SemiBold" TextWrapping="Wrap"/>
+                    </Grid>
                 </StackPanel>
 
                 <StackPanel Grid.Column="1" Spacing="6">
@@ -90,14 +99,6 @@
                             <ColumnDefinition Width="135" />
                             <ColumnDefinition Width="*" />
                         </Grid.ColumnDefinitions>
-                        <TextBlock Text="Дата закрытия" Foreground="{StaticResource ShellSecondaryTextBrush}" />
-                        <TextBlock x:Name="ContractClosedAtText" Grid.Column="1" FontWeight="SemiBold" TextWrapping="Wrap" />
-                    </Grid>
-                    <Grid ColumnSpacing="8">
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="135" />
-                            <ColumnDefinition Width="*" />
-                        </Grid.ColumnDefinitions>
                         <TextBlock Text="Стоимость" Foreground="{StaticResource ShellSecondaryTextBrush}" />
                         <TextBlock
                             x:Name="ContractCostText"
@@ -105,6 +106,14 @@
                             FontWeight="SemiBold"
                             Foreground="{StaticResource ShellAccentBrush}"
                             TextWrapping="Wrap" />
+                    </Grid>
+                    <Grid ColumnSpacing="8">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="135" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <TextBlock Text="Дата закрытия" Foreground="{StaticResource ShellSecondaryTextBrush}" />
+                        <TextBlock x:Name="ContractClosedAtText" Grid.Column="1" FontWeight="SemiBold" TextWrapping="Wrap" />
                     </Grid>
                     <Grid ColumnSpacing="8">
                         <Grid.ColumnDefinitions>
@@ -179,12 +188,12 @@
                         <TextBlock Text="Дата начала" Foreground="{StaticResource ShellSecondaryTextBrush}" />
                         <TextBlock x:Name="StartAtText" Grid.Column="1" FontWeight="SemiBold" TextWrapping="Wrap" />
                     </Grid>
-                    <Grid ColumnSpacing="8">
+                    <Grid x:Name="StagePaymentDateRow" ColumnSpacing="8">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="135" />
                             <ColumnDefinition Width="*" />
                         </Grid.ColumnDefinitions>
-                        <TextBlock Text="Предоплата" Foreground="{StaticResource ShellSecondaryTextBrush}" />
+                        <TextBlock Text="Предоплата / оплата" Foreground="{StaticResource ShellSecondaryTextBrush}" />
                         <TextBlock x:Name="PrepaymentText" Grid.Column="1" FontWeight="SemiBold" TextWrapping="Wrap" />
                     </Grid>
                 </StackPanel>

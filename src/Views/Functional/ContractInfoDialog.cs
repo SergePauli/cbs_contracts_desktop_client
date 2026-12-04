@@ -16,6 +16,8 @@ namespace CbsContractsDesktopClient.Views.Functional;
 public sealed class ContractInfoDialog : ContentDialog
 {
     private readonly ContractInfoView _view = new();
+    private PaymentEditState Payment => _contract.GetPayment(_stage);
+
     private StageEditState _stage;
     private ContractEditState _contract;
     private readonly RevisionEditState _contractRevision;
@@ -93,6 +95,7 @@ public sealed class ContractInfoDialog : ContentDialog
     private void RenderContent()
     {
         RenderContractSummary();
+        RenderContractPayment();
         RenderStageSummary();
         RenderStageDetails();
     }
@@ -100,7 +103,15 @@ public sealed class ContractInfoDialog : ContentDialog
     private void RenderContractSummary()
     {
         var contract = _contract;
-        _view.ContractTitleSlot.Content = BuildDialogSectionTitle(contract.GetSectionTitle());
+        _view.ContractTitleValue.Inlines.Clear();
+        _view.ContractTitleValue.Inlines.Add(new Run { Text = contract.GetSectionTitle() });
+        if (contract.StagePayment)
+            _view.ContractTitleValue.Inlines.Add(new Run
+            {
+                Text = " - оплата поэтапная",
+                FontStyle = Windows.UI.Text.FontStyle.Italic,
+                FontWeight = Microsoft.UI.Text.FontWeights.Normal
+            });
         _view.ExternalNumberValue.Text = FormatSummaryValue(contract.ExternalNumber);
         _view.ContragentValue.Text = FormatSummaryValue(contract.ContragentName);
         _view.ContractCostValue.Text = FormatSummaryValue(FormatMoney(contract.Cost));
@@ -119,6 +130,22 @@ public sealed class ContractInfoDialog : ContentDialog
         _view.ContractCreatedByLabel.Text = _auditSummary.CreatedByLabel;
         _view.ContractCreatedByValue.Text = FormatSummaryValue(_auditSummary.CreatedBy);
         _view.ContractClosedByValue.Text = FormatSummaryValue(_auditSummary.ClosedBy);
+    }
+
+    private void RenderContractPayment()
+    {
+        _view.SetPaymentMode(_contract.StagePayment);
+        if (_contract.StagePayment) return;
+        var payment = _contract.Payment;
+        _view.ContractPaymentKindValue.Text = FormatSummaryValue(FindOptionLabel(PaymentDeadlineKindOptions(), payment.PaymentDeadlineKind));
+        _view.ContractPaymentDurationValue.Text = FormatSummaryValue(FormatNumber(payment.PaymentDuration));
+        _view.ContractPaymentDeadlineValue.Text = FormatSummaryValue(FormatDisplayDate(payment.PaymentDeadlineAt));
+        _view.ContractInvoiceValue.Text = FormatSummaryValue(FormatDisplayDate(payment.InvoiceAt));
+        _view.ContractPrepaymentValue.Text = FormatSummaryValue(FormatDisplayDate(payment.PrepaymentAt));
+        _view.ContractPaymentValue.Text = FormatSummaryValue(FormatDisplayDate(payment.PaymentAt));
+        _view.ContractPaymentFundedFlagValue.Text = payment.HasPersistedRecord ? FormatBoolean(payment.IsFunded) : FormatSummaryValue(null);
+        _view.ContractPaymentFundedValue.Text = FormatSummaryValue(FormatDisplayDate(payment.FundedAt));
+        _view.ContractPaymentDescriptionValue.Text = FormatSummaryValue(payment.Description);
     }
 
     private void RenderStageSummary()
@@ -148,10 +175,10 @@ public sealed class ContractInfoDialog : ContentDialog
         _view.PreviousButton.IsEnabled = state.CanPrevious;
         _view.NextButton.IsEnabled = state.CanNext;
 
-        _view.PrepaymentValue.Text = FormatSummaryValue(FormatDisplayDate(_stage.PrepaymentAt));
-        _view.PaymentValue.Text = FormatSummaryValue(FormatDisplayDate(_stage.PaymentAt));
-        _view.InvoiceValue.Text = FormatSummaryValue(FormatDisplayDate(_stage.InvoiceAt));
-        _view.FundedValue.Text = FormatSummaryValue(FormatDisplayDate(_stage.FundedAt));
+        _view.PrepaymentValue.Text = FormatSummaryValue(FormatDisplayDate(Payment.PrepaymentAt));
+        _view.PaymentValue.Text = FormatSummaryValue(FormatDisplayDate(Payment.PaymentAt));
+        _view.InvoiceValue.Text = FormatSummaryValue(FormatDisplayDate(Payment.InvoiceAt));
+        _view.FundedValue.Text = FormatSummaryValue(FormatDisplayDate(Payment.FundedAt));
         _view.CompletedValue.Text = FormatSummaryValue(FormatDisplayDate(_stage.CompletedAt));
         _view.RideOutValue.Text = FormatSummaryValue(FormatFlagDate(_stage.IsRideOut, _stage.RideOutAt));
         _view.SendedValue.Text = FormatSummaryValue(FormatFlagDate(_stage.IsSended, _stage.SendedAt));
@@ -164,14 +191,13 @@ public sealed class ContractInfoDialog : ContentDialog
             _stage.Status.Id,
             horizontalAlignment: HorizontalAlignment.Left);
         _view.StageTaskKindValue.Text = FormatSummaryValue(FormatTaskKind());
-        _view.StageCostValue.Text = FormatSummaryValue(FormatMoney(_stage.Cost));
         _view.StartAtValue.Text = FormatSummaryValue(FormatDisplayDate(_stage.StartAt));
         _view.DeadlineKindValue.Text = FormatSummaryValue(FindOptionLabel(DeadlineKindOptions(), _stage.DeadlineKind));
         _view.DurationValue.Text = FormatSummaryValue(FormatNumber(_stage.Duration));
         _view.DeadlineAtValue.Text = FormatSummaryValue(FormatDisplayDate(_stage.DeadlineAt));
-        _view.PaymentDeadlineKindValue.Text = FormatSummaryValue(FindOptionLabel(PaymentDeadlineKindOptions(), _stage.PaymentDeadlineKind));
-        _view.PaymentDurationValue.Text = FormatSummaryValue(FormatNumber(_stage.PaymentDuration));
-        _view.PaymentDeadlineAtValue.Text = FormatSummaryValue(FormatDisplayDate(_stage.PaymentDeadlineAt));
+        _view.PaymentDeadlineKindValue.Text = FormatSummaryValue(FindOptionLabel(PaymentDeadlineKindOptions(), Payment.PaymentDeadlineKind));
+        _view.PaymentDurationValue.Text = FormatSummaryValue(FormatNumber(Payment.PaymentDuration));
+        _view.PaymentDeadlineAtValue.Text = FormatSummaryValue(FormatDisplayDate(Payment.PaymentDeadlineAt));
         _view.ClosedAtValue.Text = FormatSummaryValue(FormatDisplayDate(_stage.ClosedAt));
         _view.PerformersValue.Text = FormatSummaryValue(FormatPerformers());
         _view.RegistryValue.Text = FormatSummaryValue(FormatRegistry());
