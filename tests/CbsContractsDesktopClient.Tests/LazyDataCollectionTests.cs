@@ -140,6 +140,25 @@ public class LazyDataCollectionTests
         Assert.Contains(nameof(rows.ResidentCount), propertyNames);
     }
 
+    [Fact]
+    public async Task EnsureRangeLoadedAsync_CachedRangeDoesNotEnterLoadingState()
+    {
+        var collection = CreateCollection(150, pageSize: 50);
+        await collection.InitializeAsync();
+        await collection.EnsureRangeLoadedAsync(50, 100);
+        var loadingChanges = new List<bool>();
+        ((System.ComponentModel.INotifyPropertyChanged)collection).PropertyChanged += (_, args) =>
+        {
+            if (args.PropertyName == nameof(collection.IsLoading))
+                loadingChanges.Add(collection.IsLoading);
+        };
+
+        await collection.EnsureRangeLoadedAsync(0, 100);
+
+        Assert.Empty(loadingChanges);
+        Assert.False(collection.IsLoading);
+        Assert.Equal(100, collection.ResidentCount);
+    }
     private static LazyDataCollection<TestItem> CreateCollection(int count, int pageSize)
     {
         var service = new FakeDataQueryService(Enumerable.Range(0, count).Select(i => new TestItem

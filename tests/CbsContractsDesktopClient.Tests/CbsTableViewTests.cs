@@ -87,8 +87,8 @@ public sealed class CbsTableViewTests
         Assert.Contains("GetMultiSelectOptions", code);
         Assert.Contains("column.Filter.OptionsSourceKey", code);
         Assert.Contains("MultiSelectOptionsSources.TryGetValue", code);
-        Assert.Contains("RefreshMultiSelectFilterStates", code);
-        Assert.Contains("state.SelectedOptions = allOptions", code);
+        Assert.Contains("SelectedValues = NormalizeFilterSelectedValues(column.Filter.Value)", code);
+        Assert.Contains("SelectedOptions = GetMultiSelectOptions(column)", code);
     }
 
     [Fact]
@@ -218,7 +218,8 @@ public sealed class CbsTableViewTests
         var code = File.ReadAllText(CbsTableViewPath);
 
         Assert.Contains("public event EventHandler<CbsTableRowSelectionChangedEventArgs>? RowSelectionChanged;", code);
-        Assert.Contains("if (_selectedIndexes.Contains(rowIndex))", code);
+        Assert.Contains("if (_selectedIndexes.Contains(rowIndex)", code);
+        Assert.Contains("&& ReferenceEquals(SelectedItem, rowView.Row)", code);
         Assert.Contains("SelectedItem = null;", code);
         Assert.Contains("new CbsTableRowSelectionChangedEventArgs(null, rowIndex, isSelected: false)", code);
         Assert.Contains("public sealed class CbsTableRowSelectionChangedEventArgs : EventArgs", code);
@@ -318,7 +319,8 @@ public sealed class CbsTableViewTests
         Assert.Contains("ShowStageCostFractionProperty", code);
         Assert.Contains("nameof(ShowStageCostFraction)", code);
         Assert.Contains("OnShowStageCostFractionChanged", code);
-        Assert.Contains("new TableRenderRequest(TableRenderReason.ValueStyleChanged)", code);
+        Assert.Contains("((CbsTableView)d)._valueStyleInvalidated = true;", code);
+        Assert.Contains("RefreshVisibleRowsForValueStyleChange();", code);
         Assert.Contains("ShowStageCostFraction);", code);
     }
 
@@ -386,7 +388,7 @@ public sealed class CbsTableViewTests
         Assert.Contains("TrySuppressEmptyRowsRender", code);
         Assert.Contains("if (totalRows != 0 || _rowPool.Count > 0 || _lastSourceCount > 0)", code);
         Assert.Contains("UpdateSpacerHeights(0, 0, 0);", code);
-        Assert.Contains("if (control._lastSourceCount == 0 && control._rowPool.Count == 0)", code);
+        Assert.Contains("if (!_isRendererLoaded)", code);
     }
 
     [Fact]

@@ -128,7 +128,7 @@ public class LazyDataViewStateTests
     }
 
     [Fact]
-    public async Task SetFilterAsync_ReturnsFalseAndKeepsError_WhenCountRequestFails()
+    public async Task SetFilterAsync_PropagatesErrorAndStopsLoading_WhenCountRequestFails()
     {
         var service = new RecordingDataQueryService
         {
@@ -146,13 +146,14 @@ public class LazyDataViewStateTests
             sortFieldMap: null,
             placeholderFactory: static () => new TestItem());
 
-        var isApplied = await state.SetFilterAsync(
+        var error = await Assert.ThrowsAsync<HttpRequestException>(() => state.SetFilterAsync(
             "supplier",
             DataFilterMode.Text,
             DataFilterMatchMode.Contains,
-            "F");
+            "F"));
 
-        Assert.False(isApplied);
+        Assert.Same(service.CountException, error);
+        Assert.False(state.Items.IsLoading);
         Assert.Equal("HTTP 500 (InternalServerError).", state.Items.ErrorMessage);
     }
 
