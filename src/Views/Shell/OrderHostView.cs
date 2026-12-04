@@ -85,6 +85,7 @@ namespace CbsContractsDesktopClient.Views.Shell
         {
             OptionsRegistry.Set("OrderStatus", await _referenceLookups.GetOptionsAsync("OrderStatus"));
             TableView.SetFilterOptionsSources(OptionsRegistry.Snapshot());
+            TableView.RenderConfiguration();
             _positionsStore.Clear();
             UpdateButtons();
             SetDetailContentVisible(true);

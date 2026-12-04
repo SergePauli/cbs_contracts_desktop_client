@@ -162,8 +162,16 @@ namespace CbsContractsDesktopClient.Views.Controls
 
         private bool _isLoadPending;
         private int _lastTriggeredLoadedCount = -1;
+        private static int _nextTraceInstanceId;
+        private readonly int _traceInstanceId = System.Threading.Interlocked.Increment(ref _nextTraceInstanceId);
+        private int _headerRebuildSequence;
         private int _rebuildSequence;
         private int _completedLayoutSequence;
+        private bool _isRendererLoaded;
+        private bool _headerInvalidated = true;
+        private bool _rowsInvalidated = true;
+        private bool _valueStyleInvalidated;
+        private bool _clearCellSelectionPending;
         private int _lastWindowStart = -1;
         private int _lastWindowEnd = -1;
         private int _lastSourceCount = -1;
@@ -252,7 +260,8 @@ namespace CbsContractsDesktopClient.Views.Controls
 
             if (request.Reason == TableRenderReason.ValueStyleChanged)
             {
-                RefreshVisibleRowsForValueStyleChange();
+                _valueStyleInvalidated = true;
+                RenderConfiguration();
                 return;
             }
 
@@ -263,8 +272,41 @@ namespace CbsContractsDesktopClient.Views.Controls
                 RowsScrollViewer.ChangeView(null, 0d, null, disableAnimation: true);
             }
 
-            InvalidateWindowCache();
-            RebuildRows();
+            _rowsInvalidated = true;
+            RenderConfiguration();
+        }
+
+        public void RenderConfiguration()
+        {
+            if (!_isRendererLoaded)
+            {
+                return;
+            }
+
+            if (_clearCellSelectionPending)
+            {
+                _clearCellSelectionPending = false;
+                ClearCellSelection();
+            }
+
+            if (_headerInvalidated)
+            {
+                _headerInvalidated = false;
+                RebuildHeader();
+            }
+
+            if (_rowsInvalidated)
+            {
+                _rowsInvalidated = false;
+                _valueStyleInvalidated = false;
+                InvalidateWindowCache();
+                RebuildRows();
+            }
+            else if (_valueStyleInvalidated)
+            {
+                _valueStyleInvalidated = false;
+                RefreshVisibleRowsForValueStyleChange();
+            }
         }
 
         public void ClearFilterInputs()
@@ -607,8 +649,10 @@ namespace CbsContractsDesktopClient.Views.Controls
 
         private async void OnLoaded(object sender, RoutedEventArgs e)
         {
-            RebuildHeader();
-            RebuildRows();
+            _isRendererLoaded = true;
+            _headerInvalidated = true;
+            _rowsInvalidated = true;
+            RenderConfiguration();
             RowsScrollViewer.ViewChanged += OnScrollViewerViewChanged;
             RowsScrollViewer.SizeChanged += OnRowsScrollViewerSizeChanged;
             UpdateHeaderViewportCompensation();
@@ -618,6 +662,7 @@ namespace CbsContractsDesktopClient.Views.Controls
 
         private void OnUnloaded(object sender, RoutedEventArgs e)
         {
+            _isRendererLoaded = false;
             RowsScrollViewer.ViewChanged -= OnScrollViewerViewChanged;
             RowsScrollViewer.SizeChanged -= OnRowsScrollViewerSizeChanged;
         }
@@ -851,6 +896,9 @@ namespace CbsContractsDesktopClient.Views.Controls
 
         private void RebuildHeader()
         {
+            var sequence = ++_headerRebuildSequence;
+            var started = Stopwatch.GetTimestamp();
+            AppendTrace($"TABLE HEADER START seq={sequence} columns={Columns.Count}");
             HeaderGrid.Children.Clear();
             HeaderGrid.ColumnDefinitions.Clear();
             HeaderGrid.RowDefinitions.Clear();
@@ -865,6 +913,7 @@ namespace CbsContractsDesktopClient.Views.Controls
             if (Columns.Count == 0)
             {
                 UpdateHeaderViewportCompensation();
+                AppendTrace($"TABLE HEADER END seq={sequence} columns=0 elapsed={Stopwatch.GetElapsedTime(started).TotalMilliseconds:F1}ms");
                 return;
             }
 
@@ -916,6 +965,7 @@ namespace CbsContractsDesktopClient.Views.Controls
             HeaderGrid.Children.Add(scrollbarBottom);
 
             UpdateHeaderViewportCompensation();
+            AppendTrace($"TABLE HEADER END seq={sequence} columns={Columns.Count} elapsed={Stopwatch.GetElapsedTime(started).TotalMilliseconds:F1}ms");
         }
 
         private void RebuildRows()
@@ -1007,69 +1057,58 @@ namespace CbsContractsDesktopClient.Views.Controls
         private static void OnColumnsChanged(DependencyObject d, DependencyPropertyChangedEventArgs e)
         {
             var control = (CbsTableView)d;
-            control.ClearCellSelection();
-            control.InvalidateWindowCache();
-            control.RebuildHeader();
-            control.RebuildRows();
+            control._clearCellSelectionPending = true;
+            control._headerInvalidated = true;
+            control._rowsInvalidated = true;
         }
 
         private static void OnItemsSourceChanged(DependencyObject d, DependencyPropertyChangedEventArgs e)
         {
             var control = (CbsTableView)d;
-            control.ClearCellSelection();
-            control.InvalidateWindowCache();
-            control.RebuildRows();
-            if (control._lastSourceCount == 0 && control._rowPool.Count == 0)
-            {
-                return;
-            }
-
-            control.AppendTrace(
-                $"TABLE ITEMS REFRESH {control.BuildCurrentWindowTrace()}");
+            control._clearCellSelectionPending = true;
+            control._rowsInvalidated = true;
         }
 
         private static void OnSortStateChanged(DependencyObject d, DependencyPropertyChangedEventArgs e)
         {
-            ((CbsTableView)d).RebuildHeader();
+            ((CbsTableView)d)._headerInvalidated = true;
         }
 
         private static void OnTableStateKeyChanged(DependencyObject d, DependencyPropertyChangedEventArgs e)
         {
             var control = (CbsTableView)d;
-            control.RebuildHeader();
+            control._headerInvalidated = true;
         }
 
         private static void OnMultiSelectOptionsSourcesChanged(DependencyObject d, DependencyPropertyChangedEventArgs e)
         {
             var control = (CbsTableView)d;
-            control.RefreshMultiSelectFilterStates();
-            control.RebuildHeader();
+            control._headerInvalidated = true;
         }
 
         private static void OnRowHeightChanged(DependencyObject d, DependencyPropertyChangedEventArgs e)
         {
             var control = (CbsTableView)d;
-            control.InvalidateWindowCache();
-            control.RebuildHeader();
-            control.RebuildRows();
+            control._headerInvalidated = true;
+            control._rowsInvalidated = true;
         }
 
         private static void OnDensityChanged(DependencyObject d, DependencyPropertyChangedEventArgs e)
         {
             var control = (CbsTableView)d;
             control.RowHeight = control.GetRowHeightForDensity((CbsTableDensity)e.NewValue);
-            control.RebuildHeader();
-            control.RebuildRows();
+            control._headerInvalidated = true;
+            control._rowsInvalidated = true;
         }
 
         private static void OnRowStyleKeyChanged(DependencyObject d, DependencyPropertyChangedEventArgs e)
         {
-            ((CbsTableView)d).RebuildRows();
+            ((CbsTableView)d)._rowsInvalidated = true;
         }
 
         private static void OnShowStageCostFractionChanged(DependencyObject d, DependencyPropertyChangedEventArgs e)
         {
-            ((CbsTableView)d).InvalidateRows(new TableRenderRequest(TableRenderReason.ValueStyleChanged));
+            ((CbsTableView)d)._valueStyleInvalidated = true;
         }
 
         private static void OnIsLoadingChanged(DependencyObject d, DependencyPropertyChangedEventArgs e)
@@ -1080,15 +1119,7 @@ namespace CbsContractsDesktopClient.Views.Controls
                 control._isLoadPending = false;
             }
 
-            if (control._lastSourceCount == 0 && control._rowPool.Count == 0)
-            {
-                return;
-            }
-
-            control.AppendTrace($"TABLE SKELETON REPAINT REQUEST isLoading={control.IsLoading}");
-            control.RefreshVisibleRowsWithoutViewportChange();
-            control.AppendTrace(
-                $"TABLE LOADING REFRESH {control.BuildCurrentWindowTrace()}");
+            control.AppendTrace($"TABLE LOADING STATE isLoading={control.IsLoading}");
         }
 
         private static ColumnDefinition CreateDataColumnDefinition(CbsTableColumnDefinition column)
@@ -1139,7 +1170,8 @@ namespace CbsContractsDesktopClient.Views.Controls
 
         private void AppendTrace(string message)
         {
-            TraceGenerated?.Invoke(this, new CbsTableTraceEventArgs($"[{Name}] {message}"));
+            TraceGenerated?.Invoke(this, new CbsTableTraceEventArgs(
+                $"{message} renderer={_traceInstanceId} table={TableStateKey} name={Name}"));
         }
 
         private void InvalidateWindowCache()
@@ -1195,31 +1227,6 @@ namespace CbsContractsDesktopClient.Views.Controls
             AppendTrace(
                 $"TABLE ITEMS REPAINT renderedPlaceholders={renderedPlaceholderCount} configured={configuredCount} window={_lastWindowStart}..{_lastWindowEnd} rows={rowCount}");
             return configuredCount > 0;
-        }
-
-        private void RefreshVisibleRowsWithoutViewportChange()
-        {
-            var sourceRows = GetSourceRows();
-            if (!TryGetCurrentWindowPlaceholderCount(sourceRows, out var rowCount, out var placeholderCount))
-            {
-                AppendTrace(
-                    $"TABLE SKELETON REPAINT SKIP isLoading={IsLoading} window={_lastWindowStart}..{_lastWindowEnd} total={sourceRows.Count}");
-                return;
-            }
-
-            RefreshVisibleRowsWithoutViewportChange(sourceRows, rowCount, placeholderCount);
-        }
-
-        private void RefreshVisibleRowsWithoutViewportChange(
-            IReadOnlyList<TableDataRow> sourceRows,
-            int rowCount,
-            int placeholderCount)
-        {
-            AppendTrace(
-                $"TABLE SKELETON REPAINT START isLoading={IsLoading} window={_lastWindowStart}..{_lastWindowEnd} rows={rowCount} placeholders={placeholderCount} rowPool={_rowPool.Count}");
-            ConfigureVisibleRows(sourceRows, _lastWindowStart, rowCount);
-            AppendTrace(
-                $"TABLE SKELETON REPAINT END isLoading={IsLoading} window={_lastWindowStart}..{_lastWindowEnd} rows={rowCount} placeholders={placeholderCount} rowPool={_rowPool.Count}");
         }
 
         private void RefreshVisibleRowsForValueStyleChange()
@@ -1720,7 +1727,8 @@ namespace CbsContractsDesktopClient.Views.Controls
             }
             else
             {
-                if (_selectedIndexes.Contains(rowIndex))
+                if (_selectedIndexes.Contains(rowIndex)
+                    && ReferenceEquals(SelectedItem, rowView.Row))
                 {
                     if (SupportsCellSelection)
                     {
@@ -1943,19 +1951,22 @@ namespace CbsContractsDesktopClient.Views.Controls
 
         private void TrackLayoutCompletion(int sequence, int rowCount)
         {
+            var started = Stopwatch.GetTimestamp();
+            AppendTrace($"TABLE LAYOUT START seq={sequence} rows={rowCount}");
             EventHandler<object>? handler = null;
             handler = (_, _) =>
             {
-                if (sequence <= _completedLayoutSequence)
+                if (sequence <= _completedLayoutSequence || sequence != _rebuildSequence)
                 {
                     RowsHost.LayoutUpdated -= handler;
+                    AppendTrace($"TABLE LAYOUT SUPERSEDED seq={sequence} latest={_rebuildSequence} elapsed={Stopwatch.GetElapsedTime(started).TotalMilliseconds:F1}ms");
                     return;
                 }
 
                 _completedLayoutSequence = sequence;
                 RowsHost.LayoutUpdated -= handler;
                 AppendTrace(
-                    $"TABLE LAYOUT END seq={sequence} rows={rowCount} extent={RowsScrollViewer.ExtentHeight:F1} viewport={RowsScrollViewer.ViewportHeight:F1} offset={RowsScrollViewer.VerticalOffset:F1}");
+                    $"TABLE LAYOUT END seq={sequence} rows={rowCount} elapsed={Stopwatch.GetElapsedTime(started).TotalMilliseconds:F1}ms extent={RowsScrollViewer.ExtentHeight:F1} viewport={RowsScrollViewer.ViewportHeight:F1} offset={RowsScrollViewer.VerticalOffset:F1}");
             };
 
             RowsHost.LayoutUpdated += handler;
@@ -3126,23 +3137,6 @@ namespace CbsContractsDesktopClient.Views.Controls
             }
 
             return column.Filter.StaticOptions;
-        }
-
-        private void RefreshMultiSelectFilterStates()
-        {
-            foreach (var state in _filterMultiSelectStates.Values)
-            {
-                var allOptions = GetMultiSelectOptions(state.Column);
-                state.AvailableOptions = allOptions.ToList();
-                state.SelectedValues = state.SelectedValues
-                    .Where(value => allOptions.Any(option => AreFilterValuesEqual(option.Value, value)))
-                    .ToList();
-                state.SelectedOptions = allOptions
-                    .Where(option => state.SelectedValues.Any(value => AreFilterValuesEqual(value, option.Value)))
-                    .ToList();
-                UpdateMultiSelectFilterButtonContent(state.Button, state.Column);
-                RebuildMultiSelectOptionItems(state);
-            }
         }
 
         private void RebuildMultiSelectOptionItems(MultiSelectFilterUiState state)

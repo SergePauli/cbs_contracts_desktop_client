@@ -106,6 +106,7 @@ namespace CbsContractsDesktopClient.Views.Orders
                         {
                             ["OrderStatus"] = statusOptions
                         };
+                    _table.RenderConfiguration();
                     await ReloadAsync();
                 }
                 catch (Exception ex)
@@ -195,6 +196,7 @@ namespace CbsContractsDesktopClient.Views.Orders
             _table.ItemsSource = rows;
             _table.LoadedCount = rows.Count;
             _table.TotalCount = rows.Count;
+            _table.RenderConfiguration();
             _store.SelectedRow = null;
             _editButton.IsEnabled = false;
             _deleteButton.IsEnabled = false;

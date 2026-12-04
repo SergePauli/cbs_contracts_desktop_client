@@ -1,13 +1,9 @@
 // Owns audit timeline state and loading for the currently active table page context.
 using System.Globalization;
 using CbsContractsDesktopClient.Models.Data;
-using CbsContractsDesktopClient.Models.References;
 using CbsContractsDesktopClient.Models.Shell;
-using CbsContractsDesktopClient.Models.Table;
-using CbsContractsDesktopClient.Models.Workspace;
 using CbsContractsDesktopClient.Services;
 using CbsContractsDesktopClient.Services.Shell;
-using CbsContractsDesktopClient.Services.Workspace;
 using CbsContractsDesktopClient.ViewModels.Shell;
 using CbsContractsDesktopClient.ViewModels.Workflow;
 
@@ -29,10 +25,8 @@ namespace CbsContractsDesktopClient.Stores.Table
         private DateTimeOffset? _auditFromDate;
         private DateTimeOffset? _auditToDate;
         private IReadOnlyList<string> _auditActions = [];
-        private bool _hasActiveTable;
-        private TablePageDefinition? _tablePage;
-        private ReferenceDefinition? _reference;
-        private TableDataRow? _selectedRow;
+        private string? _model;
+        private long? _selectedRecordId;
 
         public AuditStore(
             AppShellViewModel shellViewModel,
@@ -47,40 +41,38 @@ namespace CbsContractsDesktopClient.Stores.Table
 
         private void OnContractWorkflowDetailDataApplied(object? sender, EventArgs e)
         {
-            if (_selectedRow is not null
-                && _tablePage?.AuditModel is "Contract" or "Stage")
+            if (_selectedRecordId is not null
+                && _model is "Contract" or "Stage")
             {
                 _ = RefreshAsync(force: true);
             }
         }
 
-        public void UpdateContext(
-            bool hasActiveTable,
-            TablePageDefinition? tablePage,
-            ReferenceDefinition? reference,
-            TableDataRow? selectedRow)
+        public void SetModel(string model)
         {
-            var keyBefore = BuildAuditScope()?.Key;
-            _hasActiveTable = hasActiveTable;
-            _tablePage = tablePage;
-            _reference = reference;
-            _selectedRow = selectedRow;
-            var keyAfter = BuildAuditScope()?.Key;
+            CancelLoading();
+            _model = model;
+            _selectedRecordId = null;
+            ResetPagingState();
+        }
 
-            if (!string.Equals(keyBefore, keyAfter, StringComparison.Ordinal))
+        public void SetSelectedRecord(long? id)
+        {
+            if (_selectedRecordId == id)
             {
-                _auditCts?.Cancel();
-                ResetPagingState();
+                return;
             }
+
+            CancelLoading();
+            _selectedRecordId = id;
+            ResetPagingState();
         }
 
         public void Reset()
         {
-            _auditCts?.Cancel();
-            _hasActiveTable = false;
-            _tablePage = null;
-            _reference = null;
-            _selectedRow = null;
+            CancelLoading();
+            _model = null;
+            _selectedRecordId = null;
             ResetPagingState();
             _shellViewModel.ResetAuditPanelState();
         }
@@ -92,31 +84,10 @@ namespace CbsContractsDesktopClient.Stores.Table
                 return;
             }
 
-            if (_selectedRow is not null && TryGetSelectedRowId(_selectedRow) is null)
-            {
-                _auditCts?.Cancel();
-                ResetPagingState();
-                _shellViewModel.SetAuditPanelState(new AuditPanelState
-                {
-                    Title = "Аудит изменений",
-                    Description = _tablePage is null
-                        ? "Выбранная запись"
-                        : BuildSelectedRecordAuditDescription(_tablePage, _selectedRow),
-                    Entries =
-                    [
-                        BuildAuditPanelMessageEntry(
-                            "ID не найден",
-                            "Не удалось определить ID записи для загрузки аудита.")
-                    ]
-                });
-                _shellViewModel.SetAuditPanelText("Не удалось определить ID записи для загрузки аудита.");
-                return;
-            }
-
             var scope = BuildAuditScope();
             if (scope is null)
             {
-                _auditCts?.Cancel();
+                CancelLoading();
                 ResetPagingState();
                 _shellViewModel.SetAuditPanelState(new AuditPanelState
                 {
@@ -138,9 +109,7 @@ namespace CbsContractsDesktopClient.Stores.Table
                 return;
             }
 
-            _auditCts?.Cancel();
-            ResetPagingState();
-            _lastAuditPanelKey = scope.Key;
+            CancelLoading();
 
             _shellViewModel.SetAuditPanelState(new AuditPanelState
             {
@@ -156,6 +125,15 @@ namespace CbsContractsDesktopClient.Stores.Table
             _shellViewModel.SetAuditPanelText("Загрузка событий аудита...");
 
             await LoadPageAsync(scope.Key, offset: 0);
+        }
+
+        public void CancelLoading()
+        {
+            var currentLoad = _auditCts;
+            _auditCts = null;
+            _isAuditLoading = false;
+            _lastAuditPanelKey = string.Empty;
+            currentLoad?.Cancel();
         }
 
         public async Task<bool> ShiftWindowAsync(int direction)
@@ -230,10 +208,12 @@ namespace CbsContractsDesktopClient.Stores.Table
                 return false;
             }
 
+            CancelLoading();
+            using var currentLoad = new CancellationTokenSource();
+            _auditCts = currentLoad;
+            _lastAuditPanelKey = scope.Key;
             _isAuditLoading = true;
-            _auditCts?.Cancel();
-            _auditCts = new CancellationTokenSource();
-            var cancellationToken = _auditCts.Token;
+            var cancellationToken = currentLoad.Token;
             var requestedOffset = Math.Max(0, offset);
 
             try
@@ -251,56 +231,79 @@ namespace CbsContractsDesktopClient.Stores.Table
                     cancellationToken);
 
                 if (cancellationToken.IsCancellationRequested
+                    || !ReferenceEquals(_auditCts, currentLoad)
                     || !string.Equals(_lastAuditPanelKey, scope.Key, StringComparison.Ordinal))
                 {
                     return false;
                 }
 
-                _auditRecords = audits
+                var records = audits
                     .OrderByDescending(GetAuditSortTimestamp)
                     .ThenByDescending(static audit => audit.Id)
                     .ToList();
+                var panelState = new AuditPanelState
+                {
+                    Title = scope.Title,
+                    Description = BuildAuditWindowDescription(scope, requestedOffset),
+                    Entries = BuildAuditEntries(records)
+                };
+                var panelText = BuildAuditPanelText(records);
+
+                _auditRecords = records;
                 _auditOffset = requestedOffset;
                 _hasPreviousAuditRecords = _auditOffset > 0;
                 _hasNextAuditRecords = audits.Count == AuditPageSize;
 
-                _shellViewModel.SetAuditPanelState(new AuditPanelState
-                {
-                    Title = scope.Title,
-                    Description = BuildAuditWindowDescription(scope, _auditOffset),
-                    Entries = BuildAuditEntries(_auditRecords)
-                });
-                _shellViewModel.SetAuditPanelText(BuildAuditPanelText(_auditRecords));
+                _shellViewModel.SetAuditPanelState(panelState);
+                _shellViewModel.SetAuditPanelText(panelText);
                 return true;
             }
-            catch (OperationCanceledException)
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
                 return false;
             }
             catch (Exception ex)
             {
-                if (!cancellationToken.IsCancellationRequested)
+                DiagnosticsFileLogger.AppendBlock(
+                    "AUDIT LOAD FAILED",
+                    $"scope={scope.Key}{Environment.NewLine}"
+                    + $"offset={requestedOffset}{Environment.NewLine}"
+                    + $"exception={ex}");
+                if (ReferenceEquals(_auditCts, currentLoad)
+                    && !cancellationToken.IsCancellationRequested)
                 {
+                    var message = ex is TimeoutException
+                        ? "Превышено время ожидания ответа сервера. Повторите загрузку аудита."
+                        : ex.Message;
+                    if (requestedOffset == 0)
+                    {
+                        _lastAuditPanelKey = string.Empty;
+                    }
+
                     _shellViewModel.SetAuditPanelState(new AuditPanelState
                     {
                         Title = scope.Title,
-                        Description = $"{BuildAuditWindowDescription(scope, _auditOffset)} Не удалось загрузить страницу: {ex.Message}",
+                        Description = $"{BuildAuditWindowDescription(scope, requestedOffset)} Не удалось загрузить страницу: {message}",
                         Entries = _auditRecords.Count == 0
                             ? [
                                 BuildAuditPanelMessageEntry(
                                     "Не удалось загрузить аудит",
-                                    ex.Message)
+                                    message)
                             ]
                             : BuildAuditEntries(_auditRecords)
                     });
-                    _shellViewModel.SetAuditPanelText($"Не удалось загрузить аудит: {ex.Message}");
+                    _shellViewModel.SetAuditPanelText($"Не удалось загрузить аудит: {message}");
                 }
 
                 return false;
             }
             finally
             {
-                _isAuditLoading = false;
+                if (ReferenceEquals(_auditCts, currentLoad))
+                {
+                    _auditCts = null;
+                    _isAuditLoading = false;
+                }
             }
         }
 
@@ -316,30 +319,24 @@ namespace CbsContractsDesktopClient.Stores.Table
 
         private AuditScope? BuildAuditScope()
         {
-            if (!_hasActiveTable || _tablePage is null)
+            if (_model is null)
             {
                 return null;
             }
 
-            var model = _tablePage.AuditModel;
+            var model = _model;
             var filters = new Dictionary<string, object?>();
             ApplyDateRangeFilters(filters);
             ApplyActionFilters(filters);
             var filterKey = BuildAuditFilterKey();
 
-            if (_selectedRow is not null)
+            if (_selectedRecordId is long selectedId)
             {
-                var selectedId = TryGetSelectedRowId(_selectedRow);
-                if (selectedId is null)
-                {
-                    return null;
-                }
-
-                ApplySelectedRecordFilters(filters, model, selectedId.Value);
+                ApplySelectedRecordFilters(filters, model, selectedId);
                 return new AuditScope(
-                    $"record:{model}:{selectedId.Value}:{filterKey}",
+                    $"record:{model}:{selectedId}:{filterKey}",
                     "Аудит изменений",
-                    BuildSelectedRecordAuditDescription(_tablePage, _selectedRow),
+                    $"{model}, ID: {selectedId}",
                     filters);
             }
 
@@ -348,7 +345,7 @@ namespace CbsContractsDesktopClient.Stores.Table
             return new AuditScope(
                 $"table:{model}:{filterKey}",
                 "Последние события аудита",
-                $"Активная таблица: {_tablePage.EffectiveNavigationDescription}",
+                $"Модель: {model}",
                 filters);
         }
 
@@ -527,35 +524,6 @@ namespace CbsContractsDesktopClient.Stores.Table
             return lines.Count == 0
                 ? "Детали события не переданы."
                 : string.Join(Environment.NewLine, lines);
-        }
-
-        private static string BuildSelectedRecordAuditDescription(TablePageDefinition definition, TableDataRow row)
-        {
-            var name =
-                row.GetValue("name")?.ToString()
-                ?? row.GetValue("contract.name")?.ToString()
-                ?? row.GetValue("title")?.ToString()
-                ?? row.GetValue("full_name")?.ToString()
-                ?? row.GetValue("display_name")?.ToString()
-                ?? definition.EffectiveNavigationDescription;
-            var id = row.GetValue("id")?.ToString();
-
-            return string.IsNullOrWhiteSpace(id)
-                ? name
-                : $"{name} (ID: {id})";
-        }
-
-        private static long? TryGetSelectedRowId(TableDataRow row)
-        {
-            var value = row.GetValue("id");
-
-            return value switch
-            {
-                long longValue => longValue,
-                int intValue => intValue,
-                string text when long.TryParse(text, out var parsedValue) => parsedValue,
-                _ => null
-            };
         }
 
         private sealed record AuditScope(

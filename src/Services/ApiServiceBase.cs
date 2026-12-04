@@ -119,13 +119,6 @@ namespace CbsContractsDesktopClient.Services
             {
                 throw;
             }
-            catch (OperationCanceledException ex) when (!cancellationToken.IsCancellationRequested)
-            {
-                EmitTrace($"STEP API 01 timeout uri={requestUri} timeout={DiagnosticRequestTimeout.TotalSeconds:0}s");
-                throw new TimeoutException(
-                    $"HTTP request '{requestUri}' timed out after {DiagnosticRequestTimeout.TotalSeconds:0} seconds.",
-                    ex);
-            }
             catch (Exception ex)
             {
                 EmitTrace($"STEP API 01 error uri={requestUri} type={ex.GetType().Name} message={ex.Message}");
@@ -276,26 +269,19 @@ namespace CbsContractsDesktopClient.Services
                     completionOption,
                     timeoutToken,
                     cancellationToken);
-            }
-            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-            {
-                EmitApiCanceled(message.Method, requestUri, requestPayload);
-                throw;
-            }
+                if (!ShouldRefreshAccessToken(response, requestUri, attemptedAccessToken))
+                {
+                    return response;
+                }
 
-            if (!ShouldRefreshAccessToken(response, requestUri, attemptedAccessToken))
-            {
-                return response;
-            }
+                response.Dispose();
+                EmitTrace($"HTTP 401 uri={requestUri} action=refresh-access-token");
+                await _accessTokenRefreshService!
+                    .RefreshAccessTokenAsync(attemptedAccessToken, timeoutToken)
+                    .WaitAsync(timeoutToken);
 
-            response.Dispose();
-            EmitTrace($"HTTP 401 uri={requestUri} action=refresh-access-token");
-            await _accessTokenRefreshService!.RefreshAccessTokenAsync(attemptedAccessToken, cancellationToken);
-
-            using var retryMessage = createMessage();
-            EmitApiSend(retryMessage.Method, requestUri, requestPayload);
-            try
-            {
+                using var retryMessage = createMessage();
+                EmitApiSend(retryMessage.Method, requestUri, requestPayload);
                 return await SendAsyncWithWatchdog(
                     retryMessage,
                     requestUri,
@@ -306,8 +292,21 @@ namespace CbsContractsDesktopClient.Services
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
-                EmitApiCanceled(retryMessage.Method, requestUri, requestPayload);
-                throw;
+                EmitApiCanceled(message.Method, requestUri, requestPayload);
+                throw new OperationCanceledException(cancellationToken);
+            }
+            catch (OperationCanceledException ex) when (timeoutToken.IsCancellationRequested)
+            {
+                var timeoutException = new TimeoutException(
+                    $"HTTP request '{requestUri}' timed out after {DiagnosticRequestTimeout.TotalSeconds:0} seconds.",
+                    ex);
+                DiagnosticsFileLogger.AppendBlock(
+                    "API REQUEST TIMEOUT",
+                    $"uri={requestUri}{Environment.NewLine}"
+                    + $"method={message.Method.Method}{Environment.NewLine}"
+                    + $"request={requestPayload}{Environment.NewLine}"
+                    + $"exception={timeoutException}");
+                throw timeoutException;
             }
         }
 
@@ -344,6 +343,7 @@ namespace CbsContractsDesktopClient.Services
 
             if (cancellationToken.IsCancellationRequested)
             {
+                ObserveAbandonedSendTask(sendTask);
                 throw new OperationCanceledException(cancellationToken);
             }
 
@@ -403,16 +403,16 @@ namespace CbsContractsDesktopClient.Services
             CancellationToken cancellationToken,
             string traceStep)
         {
-            var readTask = response.Content.ReadAsStringAsync(timeoutToken);
-            var timeoutTask = Task.Delay(Timeout.InfiniteTimeSpan, timeoutToken);
-
             try
             {
+                var readTask = response.Content.ReadAsStringAsync(timeoutToken);
+                var timeoutTask = Task.Delay(Timeout.InfiniteTimeSpan, timeoutToken);
                 var completedTask = await Task.WhenAny(readTask, timeoutTask);
                 if (!ReferenceEquals(completedTask, readTask))
                 {
                     if (cancellationToken.IsCancellationRequested)
                     {
+                        ObserveAbandonedReadTask(readTask);
                         throw new OperationCanceledException(cancellationToken);
                     }
 
@@ -432,7 +432,11 @@ namespace CbsContractsDesktopClient.Services
 
                 return await readTask;
             }
-            catch (OperationCanceledException ex) when (!cancellationToken.IsCancellationRequested)
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw new OperationCanceledException(cancellationToken);
+            }
+            catch (OperationCanceledException ex) when (timeoutToken.IsCancellationRequested)
             {
                 EmitTrace($"{traceStep} timeout-read-json uri={requestUri} timeout={DiagnosticRequestTimeout.TotalSeconds:0}s");
                 LogApiBodyFailure(

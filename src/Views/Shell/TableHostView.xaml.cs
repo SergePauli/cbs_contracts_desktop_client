@@ -163,7 +163,7 @@ namespace CbsContractsDesktopClient.Views.Shell
             ArgumentNullException.ThrowIfNull(state);
             ArgumentNullException.ThrowIfNull(rows);
 
-            DetachTableState();
+            ClearTableState();
 
             _definition = definition;
             _state = state;
@@ -181,6 +181,7 @@ namespace CbsContractsDesktopClient.Views.Shell
             RefreshSortSnapshot();
             ApplyRowsStateToRenderer();
             ApplyStructureToRenderer();
+            TableView.RenderConfiguration();
         }
 
         public void AttachTableRows(
@@ -192,7 +193,7 @@ namespace CbsContractsDesktopClient.Views.Shell
             ArgumentNullException.ThrowIfNull(definition);
             ArgumentNullException.ThrowIfNull(rows);
 
-            DetachTableState();
+            ClearTableState();
 
             _definition = definition;
             _rows = rows;
@@ -209,9 +210,18 @@ namespace CbsContractsDesktopClient.Views.Shell
             RefreshSortSnapshot(sorts);
             ApplyRowsStateToRenderer();
             ApplyStructureToRenderer();
+            TableView.RenderConfiguration();
         }
 
         public void DetachTableState()
+        {
+            ClearTableState();
+            ApplyStructureToRenderer();
+            ApplyRowsStateToRenderer();
+            TableView.RenderConfiguration();
+        }
+
+        private void ClearTableState()
         {
             if (_rowsNotifier is not null)
             {
@@ -239,8 +249,11 @@ namespace CbsContractsDesktopClient.Views.Shell
             _lastViewportEnd = -1;
             _retainedBufferRows = 0;
 
-            ApplyStructureToRenderer();
-            ApplyRowsStateToRenderer();
+        }
+
+        public void RenderConfiguration()
+        {
+            TableView.RenderConfiguration();
         }
 
         public void SetFilterOptionsSources(
@@ -313,6 +326,7 @@ namespace CbsContractsDesktopClient.Views.Shell
                 RefreshRowsStateSnapshot();
                 ApplyRowsStateToRenderer();
                 ApplyItemsToRenderer();
+                TableView.RenderConfiguration();
                 TableView.RefreshVisibleRowsIfViewportHasPlaceholders();
                 return;
             }

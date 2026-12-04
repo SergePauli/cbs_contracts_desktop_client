@@ -2,6 +2,7 @@
 using System;
 using System.Collections.Generic;
 using System.ComponentModel;
+using System.Diagnostics;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -22,6 +23,7 @@ namespace CbsContractsDesktopClient.Views.Shell
 {
     public abstract class ComplexHostViewBase : ContentHostViewBase
     {
+        private static int _navigationTraceSequence;
         private readonly ITablePageDefinitionService _tablePageDefinitionService;
         private readonly IDataQueryService _dataQueryService;
         private readonly AppShellViewModel _shellViewModel;
@@ -496,7 +498,12 @@ namespace CbsContractsDesktopClient.Views.Shell
         private async Task NavigateToRouteAsync(string? route)
         {
             _routeCts?.Cancel();
-            _routeCts = new CancellationTokenSource();
+            var currentNavigation = new CancellationTokenSource();
+            _routeCts = currentNavigation;
+            var sequence = Interlocked.Increment(ref _navigationTraceSequence);
+            var started = Stopwatch.GetTimestamp();
+            var result = "failed";
+            Store.AppendUiTrace($"NAVIGATE HOST START seq={sequence} host={GetType().Name} route={route}");
 
             try
             {
@@ -504,22 +511,49 @@ namespace CbsContractsDesktopClient.Views.Shell
                 {
                     CurrentDefinition = null;
                     TableView.DetachTableState();
-                    await Store.NavigateToRouteAsync(route, _routeCts.Token);
+                    await Store.NavigateToRouteAsync(route, currentNavigation.Token);
                     RefreshHeaderState();
+                    result = "completed";
                     return;
                 }
 
                 CurrentDefinition = definition;
                 RecreateTableHostView();
-                await Store.NavigateToRouteAsync(definition.Route, _routeCts.Token);
+                await Store.NavigateToRouteAsync(definition.Route, currentNavigation.Token);
+                currentNavigation.Token.ThrowIfCancellationRequested();
+                Store.AppendUiTrace($"NAVIGATE HOST STORE RETURN seq={sequence} elapsed={Stopwatch.GetElapsedTime(started).TotalMilliseconds:F1}ms");
                 OptionsRegistry.ReplaceWith(Store.CurrentFilterOptionsSources);
-                AttachCurrentStoreRowsToTableView(definition);
+                var filtersStarted = Stopwatch.GetTimestamp();
+                Store.AppendUiTrace($"NAVIGATE HOST FILTER UI START seq={sequence}");
                 TableView.ApplyFilterInputs(Store.CurrentFilters);
                 RefreshHeaderState();
+                Store.AppendUiTrace($"NAVIGATE HOST FILTER UI END seq={sequence} elapsed={Stopwatch.GetElapsedTime(filtersStarted).TotalMilliseconds:F1}ms");
+                var routeLoadedStarted = Stopwatch.GetTimestamp();
+                Store.AppendUiTrace($"NAVIGATE HOST ROUTE LOADED START seq={sequence}");
                 await OnRouteLoaded(definition);
+                Store.AppendUiTrace($"NAVIGATE HOST ROUTE LOADED END seq={sequence} elapsed={Stopwatch.GetElapsedTime(routeLoadedStarted).TotalMilliseconds:F1}ms");
+                result = "completed";
             }
             catch (OperationCanceledException)
             {
+                result = "canceled";
+            }
+            catch (Exception ex)
+            {
+                if (!currentNavigation.IsCancellationRequested)
+                {
+                    if (Store.CurrentTablePage is { } previousDefinition)
+                    {
+                        CurrentDefinition = previousDefinition;
+                        AttachCurrentStoreRowsToTableView(previousDefinition);
+                        TableView.ApplyFilterInputs(Store.CurrentFilters);
+                    }
+                    Store.ReportReadFailure(ex, Store.Rows);
+                }
+            }
+            finally
+            {
+                Store.AppendUiTrace($"NAVIGATE HOST END seq={sequence} host={GetType().Name} route={route} result={result} elapsed={Stopwatch.GetElapsedTime(started).TotalMilliseconds:F1}ms");
             }
         }
 
@@ -540,7 +574,10 @@ namespace CbsContractsDesktopClient.Views.Shell
             if (e.PropertyName == nameof(TablePageStore.Rows)
                 && CurrentDefinition is not null)
             {
+                var started = Stopwatch.GetTimestamp();
+                Store.AppendUiTrace($"TABLE HOST ATTACH START host={GetType().Name} route={CurrentDefinition.Route}");
                 AttachCurrentStoreRowsToTableView(CurrentDefinition);
+                Store.AppendUiTrace($"TABLE HOST ATTACH END host={GetType().Name} route={CurrentDefinition.Route} elapsed={Stopwatch.GetElapsedTime(started).TotalMilliseconds:F1}ms");
                 TableView.ApplyFilterInputs(Store.CurrentFilters);
             }
 
@@ -591,24 +628,46 @@ namespace CbsContractsDesktopClient.Views.Shell
 
         private async void TableView_SortRequested(object? sender, CbsTableSortRequestedEventArgs e)
         {
-            OnTableQueryChanged();
-            if (e.Direction.HasValue)
+            var rows = Store.Rows;
+            try
             {
-                await Store.ApplySortAsync(e.FieldKey, e.Direction.Value);
-            }
-            else
-            {
-                await Store.ClearSortsAsync();
-            }
+                OnTableQueryChanged();
+                if (e.Direction.HasValue)
+                {
+                    await Store.ApplySortAsync(e.FieldKey, e.Direction.Value);
+                }
+                else
+                {
+                    await Store.ClearSortsAsync();
+                }
 
-            TableView.InvalidateRows(new TableRenderRequest(
-                TableRenderReason.SortChanged,
-                ResetScroll: true));
+                TableView.InvalidateRows(new TableRenderRequest(
+                    TableRenderReason.SortChanged,
+                    ResetScroll: true));
+            }
+            catch (OperationCanceledException)
+            {
+            }
+            catch (Exception ex)
+            {
+                Store.ReportReadFailure(ex, rows);
+            }
         }
 
         private async void TableView_LoadMoreRequested(object? sender, CbsTableLoadMoreRequestedEventArgs e)
         {
-            await Store.LoadMoreAsync();
+            var rows = Store.Rows;
+            try
+            {
+                await Store.LoadMoreAsync();
+            }
+            catch (OperationCanceledException)
+            {
+            }
+            catch (Exception ex)
+            {
+                Store.ReportReadFailure(ex, rows);
+            }
         }
 
         private async void TableView_RowSelectionChanged(object? sender, CbsTableRowSelectionChangedEventArgs e)
@@ -643,6 +702,7 @@ namespace CbsContractsDesktopClient.Views.Shell
             _filterDebounceCts?.Cancel();
             var cancellationTokenSource = new CancellationTokenSource();
             _filterDebounceCts = cancellationTokenSource;
+            var rows = Store.Rows;
 
             try
             {
@@ -664,6 +724,13 @@ namespace CbsContractsDesktopClient.Views.Shell
             }
             catch (OperationCanceledException)
             {
+            }
+            catch (Exception ex)
+            {
+                if (!cancellationTokenSource.IsCancellationRequested)
+                {
+                    Store.ReportReadFailure(ex, rows);
+                }
             }
         }
 
@@ -720,6 +787,7 @@ namespace CbsContractsDesktopClient.Views.Shell
             _viewportCts?.Cancel();
             var cancellationTokenSource = new CancellationTokenSource();
             _viewportCts = cancellationTokenSource;
+            var rows = Store.Rows;
 
             try
             {
@@ -732,10 +800,18 @@ namespace CbsContractsDesktopClient.Views.Shell
             catch (OperationCanceledException)
             {
             }
+            catch (Exception ex)
+            {
+                if (!cancellationTokenSource.IsCancellationRequested)
+                {
+                    Store.ReportReadFailure(ex, rows);
+                }
+            }
         }
 
         private async Task ResetFiltersAsync()
         {
+            var rows = Store.Rows;
             try
             {
                 OnTableQueryChanged();
@@ -746,9 +822,12 @@ namespace CbsContractsDesktopClient.Views.Shell
                     TableRenderReason.FilterChanged,
                     ResetScroll: true));
             }
+            catch (OperationCanceledException)
+            {
+            }
             catch (Exception ex)
             {
-                await ShowErrorDialogAsync("Не удалось сбросить фильтры", ex.Message);
+                Store.ReportReadFailure(ex, rows);
             }
         }
 
@@ -762,6 +841,7 @@ namespace CbsContractsDesktopClient.Views.Shell
                 return;
             }
 
+            var rows = Store.Rows;
             try
             {
                 OnTableQueryChanged();
@@ -772,9 +852,12 @@ namespace CbsContractsDesktopClient.Views.Shell
                     TableRenderReason.FilterChanged,
                     ResetScroll: true));
             }
+            catch (OperationCanceledException)
+            {
+            }
             catch (Exception ex)
             {
-                await ShowErrorDialogAsync("Не удалось очистить фильтры", ex.Message);
+                Store.ReportReadFailure(ex, rows);
             }
         }
 
@@ -828,6 +911,7 @@ namespace CbsContractsDesktopClient.Views.Shell
 
         private async Task ResetSortingAsync()
         {
+            var rows = Store.Rows;
             try
             {
                 OnTableQueryChanged();
@@ -836,9 +920,12 @@ namespace CbsContractsDesktopClient.Views.Shell
                     TableRenderReason.SortChanged,
                     ResetScroll: true));
             }
+            catch (OperationCanceledException)
+            {
+            }
             catch (Exception ex)
             {
-                await ShowErrorDialogAsync("Не удалось сбросить сортировку", ex.Message);
+                Store.ReportReadFailure(ex, rows);
             }
         }
 

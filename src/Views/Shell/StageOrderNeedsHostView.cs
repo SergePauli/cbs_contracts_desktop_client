@@ -54,7 +54,21 @@ namespace CbsContractsDesktopClient.Views.Shell
             _deletePositionButton = CreateHeaderIconButton("\uE74D", "Удалить последнюю выбранную позицию");
             _deletePositionButton.Click += async (_, _) => await DeleteLastSelectedPositionAsync(_deletePositionButton);
             _showOrdersButton = CreateShowOrdersButton();
-            _showOrdersButton.Click += async (_, _) => await ApplyShowOrdersModeAsync();
+            _showOrdersButton.Click += async (_, _) =>
+            {
+                var rows = Store.Rows;
+                try
+                {
+                    await ApplyShowOrdersModeAsync();
+                }
+                catch (OperationCanceledException)
+                {
+                }
+                catch (Exception ex)
+                {
+                    Store.ReportReadFailure(ex, rows);
+                }
+            };
             UpdateButtons();
             return
             [
@@ -73,6 +87,7 @@ namespace CbsContractsDesktopClient.Views.Shell
             OptionsRegistry.Set("StageStatus", await _stageStatusFilterOptionsProvider.LoadAsync());
             OptionsRegistry.Set("OrderStatus", await _referenceLookups.GetOptionsAsync("OrderStatus"));
             TableView.SetFilterOptionsSources(OptionsRegistry.Snapshot());
+            TableView.RenderConfiguration();
             _needsStore.ClearSelection();
             TableView.SupportsMultipleRowSelection = true;
             TableView.CanSelectRow = row => JsonDataReader.TryGetLong(row.GetValue("order.id")) is null;

@@ -150,6 +150,7 @@ namespace CbsContractsDesktopClient.Views.Shell
             OptionsRegistry.Set("StageStatus", await _stageStatusFilterOptionsProvider.LoadAsync());
             OptionsRegistry.Set("TaskKind", await LoadStageTaskKindOptionsAsync());
             TableView.SetFilterOptionsSources(OptionsRegistry.Snapshot());
+            TableView.RenderConfiguration();
         }
 
         private async Task<IReadOnlyList<CbsTableFilterOptionDefinition>> LoadStageTaskKindOptionsAsync()
@@ -762,6 +763,7 @@ namespace CbsContractsDesktopClient.Views.Shell
         private void ApplyStageCostFractionMode()
         {
             TableView.ShowStageCostFraction = _showStageCostFraction;
+            TableView.RenderConfiguration();
             if (_showCostFractionButton is not null)
             {
                 _showCostFractionButton.IsChecked = _showStageCostFraction;

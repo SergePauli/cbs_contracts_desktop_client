@@ -24,6 +24,8 @@ namespace CbsContractsDesktopClient.Collections
         private CancellationTokenSource? _viewportLoadCts;
         private bool _isInitialized;
         private bool _isLoading;
+        private int _activeApiRequests;
+        private bool _isLoadMorePending;
         private string _errorMessage = string.Empty;
         private int _totalCount;
         private int _loadedCount;
@@ -114,7 +116,6 @@ namespace CbsContractsDesktopClient.Collections
         public async Task<bool> RefreshCountIfChangedAsync(CancellationToken cancellationToken = default)
         {
             CancelViewportLoads();
-            IsLoading = true;
             ErrorMessage = string.Empty;
 
             try
@@ -122,7 +123,7 @@ namespace CbsContractsDesktopClient.Collections
                 var countRequest = _query.CreateCountRequest();
                 LastCountRequestJson = SerializeRequest(countRequest);
                 AppendTrace($"COUNT {countRequest.Model} offset=- limit=- reason=create-refresh current={TotalCount}");
-                var totalCount = await _dataQueryService.GetCountAsync(countRequest, cancellationToken);
+                var totalCount = await ReadCountAsync(countRequest, cancellationToken);
                 AppendTrace($"COUNT RESULT {countRequest.Model} total={totalCount} reason=create-refresh");
 
                 if (totalCount == TotalCount)
@@ -152,10 +153,6 @@ namespace CbsContractsDesktopClient.Collections
                 ErrorMessage = ex.Message;
                 throw;
             }
-            finally
-            {
-                IsLoading = false;
-            }
         }
 
         public async Task RefreshRangeAsync(
@@ -164,33 +161,28 @@ namespace CbsContractsDesktopClient.Collections
             CancellationToken cancellationToken = default)
         {
             CancelViewportLoads();
-            IsLoading = true;
             ErrorMessage = string.Empty;
 
             try
             {
+                var start = Math.Max(0, startIndex);
+                var end = Math.Min(TotalCount, Math.Max(start, endExclusive));
+                if (start >= end)
+                {
+                    return;
+                }
+
+                var pageRequest = _query.CreatePageRequest(start, end - start);
+                LastPageRequestJson = SerializeRequest(pageRequest);
+                AppendTrace($"PAGE {pageRequest.Model} offset={pageRequest.Offset} limit={pageRequest.Limit} reason=create-refresh");
+                var page = await ReadPageAsync(pageRequest, cancellationToken);
+                AppendTrace($"PAGE RESULT {pageRequest.Model} offset={pageRequest.Offset} fetched={page.Count} reason=create-refresh");
+
                 await _commitGate.WaitAsync(cancellationToken);
                 try
                 {
+                    cancellationToken.ThrowIfCancellationRequested();
                     AdjustPlaceholderCapacity(TotalCount);
-
-                    var start = Math.Max(0, startIndex);
-                    var end = Math.Min(TotalCount, Math.Max(start, endExclusive));
-                    if (start >= end)
-                    {
-                        OnPropertyChanged(new PropertyChangedEventArgs(nameof(Items)));
-                        OnPropertyChanged(new PropertyChangedEventArgs(nameof(ResidentCount)));
-                        return;
-                    }
-
-                    var pageRequest = _query.CreatePageRequest(start, end - start);
-                    LastPageRequestJson = SerializeRequest(pageRequest);
-                    AppendTrace($"PAGE {pageRequest.Model} offset={pageRequest.Offset} limit={pageRequest.Limit} reason=create-refresh");
-                    var page = await _dataQueryService.GetDataAsync<TItem>(
-                        pageRequest,
-                        cancellationToken);
-                    AppendTrace($"PAGE RESULT {pageRequest.Model} offset={pageRequest.Offset} fetched={page.Count} reason=create-refresh");
-
                     ReplaceRange(start, page);
                 }
                 finally
@@ -206,10 +198,6 @@ namespace CbsContractsDesktopClient.Collections
             {
                 ErrorMessage = ex.Message;
                 throw;
-            }
-            finally
-            {
-                IsLoading = false;
             }
         }
 
@@ -359,7 +347,7 @@ namespace CbsContractsDesktopClient.Collections
 
             try
             {
-                await RefreshCoreAsync(cancellationToken);
+                await RefreshCoreAsync(_query, cancellationToken);
             }
             finally
             {
@@ -372,9 +360,7 @@ namespace CbsContractsDesktopClient.Collections
             await _refreshGate.WaitAsync(cancellationToken);
             try
             {
-                _query = query;
-                _isInitialized = false;
-                await RefreshCoreAsync(cancellationToken);
+                await RefreshCoreAsync(query, cancellationToken);
             }
             finally
             {
@@ -382,42 +368,54 @@ namespace CbsContractsDesktopClient.Collections
             }
         }
 
-        private async Task RefreshCoreAsync(CancellationToken cancellationToken)
+        private async Task RefreshCoreAsync(LazyDataQuery query, CancellationToken cancellationToken)
         {
             CancelViewportLoads();
-            IsLoading = true;
             ErrorMessage = string.Empty;
 
             try
             {
-                var countRequest = _query.CreateCountRequest();
+                var countRequest = query.CreateCountRequest();
                 LastCountRequestJson = SerializeRequest(countRequest);
                 AppendTrace($"COUNT {countRequest.Model} offset=- limit=- loaded={LoadedCount}");
-                TotalCount = await _dataQueryService.GetCountAsync(countRequest, cancellationToken);
-                AppendTrace($"COUNT RESULT {countRequest.Model} total={TotalCount}");
-                LoadedCount = 0;
-                _residentIndexes.Clear();
-                OnPropertyChanged(new PropertyChangedEventArgs(nameof(ResidentCount)));
+                var totalCount = await ReadCountAsync(countRequest, cancellationToken);
+                AppendTrace($"COUNT RESULT {countRequest.Model} total={totalCount}");
+                IReadOnlyList<TItem> firstPage = [];
 
-                Clear();
-
-                if (TotalCount > 0)
+                if (totalCount > 0)
                 {
-                    EnsurePlaceholderCapacity(TotalCount);
-
-                    var pageRequest = _query.CreatePageRequest(0, _query.PageSize);
+                    var pageRequest = query.CreatePageRequest(0, query.PageSize);
                     LastPageRequestJson = SerializeRequest(pageRequest);
                     AppendTrace($"PAGE {pageRequest.Model} offset={pageRequest.Offset} limit={pageRequest.Limit} loaded={LoadedCount}");
-                    var firstPage = await _dataQueryService.GetDataAsync<TItem>(
+                    firstPage = await ReadPageAsync(
                         pageRequest,
                         cancellationToken);
                     AppendTrace($"PAGE RESULT {pageRequest.Model} offset={pageRequest.Offset} fetched={firstPage.Count}");
-
-                    ReplaceRange(0, firstPage);
                 }
 
-                _isInitialized = true;
-                OnPropertyChanged(new PropertyChangedEventArgs(nameof(HasMoreItems)));
+                await _commitGate.WaitAsync(cancellationToken);
+                try
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    _query = query;
+                    TotalCount = totalCount;
+                    LoadedCount = 0;
+                    _residentIndexes.Clear();
+                    Clear();
+                    EnsurePlaceholderCapacity(totalCount);
+                    if (totalCount > 0)
+                    {
+                        ReplaceRange(0, firstPage);
+                    }
+
+                    _isInitialized = true;
+                    OnPropertyChanged(new PropertyChangedEventArgs(nameof(ResidentCount)));
+                    OnPropertyChanged(new PropertyChangedEventArgs(nameof(HasMoreItems)));
+                }
+                finally
+                {
+                    _commitGate.Release();
+                }
             }
             catch (OperationCanceledException)
             {
@@ -426,10 +424,7 @@ namespace CbsContractsDesktopClient.Collections
             catch (Exception ex)
             {
                 ErrorMessage = ex.Message;
-            }
-            finally
-            {
-                IsLoading = false;
+                throw;
             }
         }
 
@@ -440,12 +435,12 @@ namespace CbsContractsDesktopClient.Collections
 
         private async Task<LoadMoreItemsResult> LoadMoreItemsCoreAsync(uint count)
         {
-            if (IsLoading || !HasMoreItems)
+            if (_isLoadMorePending || IsLoading || !HasMoreItems)
             {
                 return new LoadMoreItemsResult { Count = 0 };
             }
 
-            IsLoading = true;
+            _isLoadMorePending = true;
             ErrorMessage = string.Empty;
 
             try
@@ -458,8 +453,7 @@ namespace CbsContractsDesktopClient.Collections
                 LastPageRequestJson = SerializeRequest(pageRequest);
                 AppendTrace($"PAGE {pageRequest.Model} offset={pageRequest.Offset} limit={pageRequest.Limit} requested={count} loaded={LoadedCount}");
 
-                var page = await _dataQueryService.GetDataAsync<TItem>(
-                    pageRequest);
+                var page = await ReadPageAsync(pageRequest, CancellationToken.None);
                 AppendTrace($"PAGE RESULT {pageRequest.Model} offset={pageRequest.Offset} fetched={page.Count}");
 
                 ReplaceRange(offset, page);
@@ -467,14 +461,18 @@ namespace CbsContractsDesktopClient.Collections
                 OnPropertyChanged(new PropertyChangedEventArgs(nameof(HasMoreItems)));
                 return new LoadMoreItemsResult { Count = (uint)page.Count };
             }
+            catch (OperationCanceledException)
+            {
+                throw;
+            }
             catch (Exception ex)
             {
                 ErrorMessage = ex.Message;
-                return new LoadMoreItemsResult { Count = 0 };
+                throw;
             }
             finally
             {
-                IsLoading = false;
+                _isLoadMorePending = false;
             }
         }
 
@@ -527,7 +525,8 @@ namespace CbsContractsDesktopClient.Collections
             _viewportLoadCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             var viewportToken = _viewportLoadCts.Token;
             var requestVersion = Interlocked.Increment(ref _viewportRequestVersion);
-            var hasLoadedPages = false;
+            var pages = new List<(int Start, IReadOnlyList<TItem> Items)>();
+            ErrorMessage = string.Empty;
             AppendTrace($"STEP ENSURE 05 request-created version={requestVersion}");
             try
             {
@@ -549,39 +548,51 @@ namespace CbsContractsDesktopClient.Collections
                     if (requestVersion != _viewportRequestVersion)
                     {
                         AppendTrace($"STEP ENSURE 09b stale-request version={requestVersion} current={_viewportRequestVersion}");
-                        return hasLoadedPages;
+                        return false;
                     }
 
-                    AppendTrace($"STEP ENSURE 09c before-commit-wait start={pageStart} version={requestVersion}");
-                    await _commitGate.WaitAsync(viewportToken);
-                    AppendTrace($"STEP ENSURE 09d commit-acquired start={pageStart} version={requestVersion}");
-                    try
-                    {
-                        if (requestVersion != _viewportRequestVersion)
-                        {
-                            AppendTrace($"STEP ENSURE 09e stale-before-commit version={requestVersion} current={_viewportRequestVersion}");
-                            return hasLoadedPages;
-                        }
-
-                        ReplaceRange(pageStart, page);
-                        hasLoadedPages = true;
-                        AppendTrace($"STEP ENSURE 09f after-commit start={pageStart} version={requestVersion}");
-                    }
-                    finally
-                    {
-                        _commitGate.Release();
-                        AppendTrace($"STEP ENSURE 09g commit-release start={pageStart} version={requestVersion}");
-                    }
-
+                    pages.Add((pageStart, page));
                     AppendTrace($"STEP ENSURE 10 after-load start={pageStart} end={pageEnd}");
                 }
+
+                await _commitGate.WaitAsync(viewportToken);
+                try
+                {
+                    viewportToken.ThrowIfCancellationRequested();
+                    if (requestVersion != _viewportRequestVersion)
+                    {
+                        return false;
+                    }
+
+                    foreach (var page in pages)
+                    {
+                        ReplaceRange(page.Start, page.Items);
+                    }
+                }
+                finally
+                {
+                    _commitGate.Release();
+                }
+
+                return pages.Count > 0;
+            }
+            catch (OperationCanceledException)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                if (requestVersion == _viewportRequestVersion)
+                {
+                    ErrorMessage = ex.Message;
+                }
+
+                throw;
             }
             finally
             {
                 AppendTrace($"STEP ENSURE 11 request-exit version={requestVersion} current={_viewportRequestVersion}");
             }
-
-            return hasLoadedPages;
         }
 
         public bool ReleaseOutsideRange(int keepStart, int keepEnd)
@@ -679,39 +690,41 @@ namespace CbsContractsDesktopClient.Collections
                 return [];
             }
 
-            IsLoading = true;
-            ErrorMessage = string.Empty;
-            AppendTrace("STEP LOAD 03 loading-flag-set");
+            var pageRequest = _query.CreatePageRequest(startIndex, length);
+            AppendTrace($"STEP LOAD 04 request-created offset={pageRequest.Offset} limit={pageRequest.Limit}");
+            LastPageRequestJson = SerializeRequest(pageRequest);
+            AppendTrace($"PAGE {pageRequest.Model} offset={pageRequest.Offset} limit={pageRequest.Limit} reason={reason} loaded={LoadedCount}");
 
+            var page = await ReadPageAsync(pageRequest, cancellationToken);
+            AppendTrace($"PAGE RESULT {pageRequest.Model} offset={pageRequest.Offset} fetched={page.Count} reason={reason}");
+            return page;
+        }
+
+        private async Task<int> ReadCountAsync(DataQueryRequest request, CancellationToken cancellationToken)
+        {
+            _activeApiRequests++;
+            IsLoading = true;
             try
             {
-                var pageRequest = _query.CreatePageRequest(startIndex, length);
-                AppendTrace($"STEP LOAD 04 request-created offset={pageRequest.Offset} limit={pageRequest.Limit}");
-                LastPageRequestJson = SerializeRequest(pageRequest);
-                AppendTrace($"PAGE {pageRequest.Model} offset={pageRequest.Offset} limit={pageRequest.Limit} reason={reason} loaded={LoadedCount}");
-
-                AppendTrace($"STEP LOAD 05 before-getdata offset={pageRequest.Offset} limit={pageRequest.Limit}");
-                var page = await _dataQueryService.GetDataAsync<TItem>(pageRequest, cancellationToken);
-                AppendTrace($"STEP LOAD 06 after-getdata offset={pageRequest.Offset} fetched={page.Count}");
-                AppendTrace($"PAGE RESULT {pageRequest.Model} offset={pageRequest.Offset} fetched={page.Count} reason={reason}");
-                AppendTrace($"STEP LOAD 07 return-page offset={pageRequest.Offset}");
-                return page;
-            }
-            catch (OperationCanceledException)
-            {
-                AppendTrace("STEP LOAD 09 canceled");
-                throw;
-            }
-            catch (Exception ex)
-            {
-                ErrorMessage = ex.Message;
-                AppendTrace($"STEP LOAD 10 error message={ex.Message}");
-                return [];
+                return await _dataQueryService.GetCountAsync(request, cancellationToken);
             }
             finally
             {
-                IsLoading = false;
-                AppendTrace("STEP LOAD 11 loading-flag-cleared");
+                IsLoading = --_activeApiRequests > 0;
+            }
+        }
+
+        private async Task<IReadOnlyList<TItem>> ReadPageAsync(DataQueryRequest request, CancellationToken cancellationToken)
+        {
+            _activeApiRequests++;
+            IsLoading = true;
+            try
+            {
+                return await _dataQueryService.GetDataAsync<TItem>(request, cancellationToken);
+            }
+            finally
+            {
+                IsLoading = --_activeApiRequests > 0;
             }
         }
 

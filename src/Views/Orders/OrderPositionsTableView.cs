@@ -34,6 +34,7 @@ namespace CbsContractsDesktopClient.Views.Orders
                     _table.ItemsSource = _store.Rows;
                     _table.LoadedCount = _store.Rows.Count;
                     _table.TotalCount = _store.Rows.Count;
+                    _table.RenderConfiguration();
                 }
                 else if (args.PropertyName == nameof(OrderPositionsStore.IsLoading))
                 {

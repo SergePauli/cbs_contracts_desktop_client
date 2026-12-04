@@ -42,6 +42,7 @@ namespace CbsContractsDesktopClient.Stores.Table
         private ICbsTableRows<TableDataRow>? _rows;
         private INotifyPropertyChanged? _rowsNotifier;
         private CancellationTokenSource? _navigationCts;
+        private string? _navigationRoute;
         private IReadOnlyList<TableDataRow> _itemsSnapshot = [];
         private int _lastViewportEnsureStart = -1;
         private int _lastViewportEnsureEnd = -1;
@@ -51,6 +52,9 @@ namespace CbsContractsDesktopClient.Stores.Table
         private int _viewportMutationDepth;
         private bool _deferredItemsRefresh;
         private bool _deferredStateUpdate;
+        private long _viewportEnsureVersion;
+        private long _queryReadVersion;
+        private ICbsTableRows<TableDataRow>? _loadingRows;
 
         public TablePageStore(
             AppShellViewModel shellViewModel,
@@ -202,13 +206,12 @@ namespace CbsContractsDesktopClient.Stores.Table
         partial void OnSelectedRowChanged(TableDataRow? value)
         {
             OnPropertyChanged(nameof(HasSelectedRow));
-            SyncAuditContext();
+            var id = value is null || value.IsPlaceholder
+                ? (long?)null
+                : TryGetSelectedRowId(value)
+                    ?? throw new InvalidOperationException("TablePageStore: selected row must contain id for audit.");
+            _auditStore?.SetSelectedRecord(id);
             _ = RefreshAuditAsync();
-        }
-
-        partial void OnCurrentReferenceChanged(ReferenceDefinition? value)
-        {
-            SyncAuditContext();
         }
 
         partial void OnCurrentTablePageChanged(TablePageDefinition? value)
@@ -220,7 +223,6 @@ namespace CbsContractsDesktopClient.Stores.Table
             OnPropertyChanged(nameof(CanDeleteRows));
             OnPropertyChanged(nameof(CanConfigureColumns));
             OnPropertyChanged(nameof(CurrentRowStyleKey));
-            SyncAuditContext();
         }
 
         partial void OnTotalCountChanged(int value)
@@ -258,18 +260,21 @@ namespace CbsContractsDesktopClient.Stores.Table
             DiagnosticsFileLogger.AppendLine(line);
         }
 
-        private void SyncAuditContext()
+        public void ReportReadFailure(Exception exception, ICbsTableRows<TableDataRow>? sourceRows)
         {
-            _auditStore?.UpdateContext(
-                HasActiveReference,
-                CurrentTablePage,
-                CurrentReference,
-                SelectedRow);
+            DiagnosticsFileLogger.AppendBlock("TABLE READ FAILED", $"exception={exception}");
+            if (!ReferenceEquals(sourceRows, _rows))
+            {
+                return;
+            }
+
+            ErrorMessage = exception is TimeoutException
+                ? "Превышено время ожидания ответа сервера. Повторите загрузку таблицы."
+                : $"Не удалось загрузить данные таблицы: {exception.Message}";
         }
 
         private async Task RefreshAuditAsync(bool force = false)
         {
-            SyncAuditContext();
             if (_auditStore is not null)
             {
                 await _auditStore.RefreshAsync(force);
@@ -278,18 +283,39 @@ namespace CbsContractsDesktopClient.Stores.Table
 
         public async Task EnsureLoadedAsync(CancellationToken cancellationToken = default)
         {
-            if (_rows is not null)
+            if (_rows is not null
+                && string.Equals(CurrentTablePage?.Route, _shellViewModel.CurrentRoute, StringComparison.OrdinalIgnoreCase))
             {
                 await _rows.InitializeAsync(cancellationToken);
                 return;
             }
 
-            await NavigateAsync(_shellViewModel.CurrentRoute, cancellationToken);
+            await NavigateToRouteAsync(_shellViewModel.CurrentRoute, cancellationToken);
         }
 
         public async Task NavigateToRouteAsync(string? route, CancellationToken cancellationToken = default)
         {
-            await NavigateAsync(route, cancellationToken);
+            if (!string.Equals(route, _shellViewModel.CurrentRoute, StringComparison.OrdinalIgnoreCase))
+            {
+                throw new OperationCanceledException("Table route is no longer current.");
+            }
+
+            _navigationCts?.Cancel();
+            using var currentNavigation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            _navigationCts = currentNavigation;
+            _navigationRoute = route;
+            try
+            {
+                await NavigateAsync(route, currentNavigation.Token);
+            }
+            finally
+            {
+                if (ReferenceEquals(_navigationCts, currentNavigation))
+                {
+                    _navigationCts = null;
+                    _navigationRoute = null;
+                }
+            }
         }
 
         public async Task ReloadCurrentReferenceAsync(CancellationToken cancellationToken = default)
@@ -299,7 +325,7 @@ namespace CbsContractsDesktopClient.Stores.Table
                 return;
             }
 
-            await NavigateAsync(CurrentTablePage.Route, cancellationToken);
+            await NavigateToRouteAsync(CurrentTablePage.Route, cancellationToken);
         }
 
         public bool ApplySavedRowUpdate(TableDataRow savedRow)
@@ -327,6 +353,7 @@ namespace CbsContractsDesktopClient.Stores.Table
             CancellationToken cancellationToken = default)
         {
             var definition = CurrentTablePage;
+            var state = _state;
             if (definition is null)
             {
                 return null;
@@ -344,6 +371,12 @@ namespace CbsContractsDesktopClient.Stores.Table
                     Limit = 1
                 },
                 cancellationToken);
+
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!ReferenceEquals(state, _state))
+            {
+                throw new OperationCanceledException("Table changed during row refresh.");
+            }
 
             var freshRow = rows.FirstOrDefault(static row => !row.IsPlaceholder);
             return freshRow is not null && ApplySavedRowUpdate(freshRow)
@@ -380,7 +413,8 @@ namespace CbsContractsDesktopClient.Stores.Table
         {
             AppendUiTrace(
                 $"FILTER VM APPLY field={fieldKey} mode={matchMode} value={DescribeFilterValue(value)}");
-            if (_state is null)
+            var state = _state;
+            if (state is null)
             {
                 AppendUiTrace("FILTER VM STATE NULL");
                 return false;
@@ -397,12 +431,27 @@ namespace CbsContractsDesktopClient.Stores.Table
                 ? (object?)multiSelectValue.SelectedValues
                 : value;
 
-            var isApplied = await _state.SetFilterAsync(
-                fieldKey,
-                column?.Filter.Mode ?? DataFilterMode.Text,
-                matchMode,
-                normalizedValue,
-                cancellationToken);
+            var queryVersion = ++_queryReadVersion;
+            _viewportEnsureVersion++;
+            bool isApplied;
+            try
+            {
+                isApplied = await state.SetFilterAsync(
+                    fieldKey,
+                    column?.Filter.Mode ?? DataFilterMode.Text,
+                    matchMode,
+                    normalizedValue,
+                    cancellationToken);
+            }
+            catch (Exception ex) when (!ReferenceEquals(state, _state) || queryVersion != _queryReadVersion)
+            {
+                throw new OperationCanceledException("Filter request is no longer current.", ex);
+            }
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!ReferenceEquals(state, _state) || queryVersion != _queryReadVersion)
+            {
+                throw new OperationCanceledException("Table changed during filter loading.");
+            }
             if (!isApplied)
             {
                 AppendUiTrace(
@@ -449,16 +498,39 @@ namespace CbsContractsDesktopClient.Stores.Table
 
             ApplyFilterValuesToCurrentColumns(filtersByField);
 
-            if (_state is not null)
+            var state = _state;
+            if (state is not null)
             {
-                await _state.SetFiltersAsync(filters, cancellationToken);
+                var queryVersion = ++_queryReadVersion;
+                _viewportEnsureVersion++;
+                try
+                {
+                    await state.SetFiltersAsync(filters, cancellationToken);
+                }
+                catch (Exception ex) when (!ReferenceEquals(state, _state) || queryVersion != _queryReadVersion)
+                {
+                    throw new OperationCanceledException("Filter request is no longer current.", ex);
+                }
+                cancellationToken.ThrowIfCancellationRequested();
+                if (!ReferenceEquals(state, _state) || queryVersion != _queryReadVersion)
+                {
+                    throw new OperationCanceledException("Table changed during filter loading.");
+                }
                 await CompleteFilterApplyAsync(cancellationToken);
             }
         }
 
         private async Task CompleteFilterApplyAsync(CancellationToken cancellationToken)
         {
+            var state = _state;
+            var queryVersion = _queryReadVersion;
+            SelectedRow = null;
             await SaveCurrentFiltersAsync(cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!ReferenceEquals(state, _state) || queryVersion != _queryReadVersion)
+            {
+                throw new OperationCanceledException("Table changed during filter save.");
+            }
             _lastViewportEnsureStart = -1;
             _lastViewportEnsureEnd = -1;
         }
@@ -528,40 +600,86 @@ namespace CbsContractsDesktopClient.Stores.Table
 
         public async Task ApplySortAsync(string fieldKey, DataSortDirection direction, CancellationToken cancellationToken = default)
         {
-            if (_state is null || CurrentTablePage is null)
+            var state = _state;
+            var definition = CurrentTablePage;
+            if (state is null || definition is null)
             {
                 return;
             }
 
-            await _state.SetSortAsync(fieldKey, direction, cancellationToken);
+            var queryVersion = ++_queryReadVersion;
+            _viewportEnsureVersion++;
+            try
+            {
+                await state.SetSortAsync(fieldKey, direction, cancellationToken);
+            }
+            catch (Exception ex) when (!ReferenceEquals(state, _state) || queryVersion != _queryReadVersion)
+            {
+                throw new OperationCanceledException("Sort request is no longer current.", ex);
+            }
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!ReferenceEquals(state, _state) || queryVersion != _queryReadVersion)
+            {
+                throw new OperationCanceledException("Table changed during sort loading.");
+            }
             await _tablePageDefinitionService.SaveSortAsync(
                 new TableSortSettings
                 {
-                    Route = CurrentTablePage.Route,
+                    Route = definition.Route,
                     FieldKey = fieldKey,
                     Direction = direction
                 },
                 cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!ReferenceEquals(state, _state) || queryVersion != _queryReadVersion)
+            {
+                throw new OperationCanceledException("Table changed during sort save.");
+            }
+            _lastViewportEnsureStart = -1;
+            _lastViewportEnsureEnd = -1;
             CurrentSortField = fieldKey;
             CurrentSortDirection = direction;
         }
 
         public async Task ClearSortsAsync(CancellationToken cancellationToken = default)
         {
-            if (_state is null || CurrentTablePage is null)
+            var state = _state;
+            var definition = CurrentTablePage;
+            if (state is null || definition is null)
             {
                 return;
             }
 
-            await _state.ClearSortsAsync(cancellationToken);
+            var queryVersion = ++_queryReadVersion;
+            _viewportEnsureVersion++;
+            try
+            {
+                await state.ClearSortsAsync(cancellationToken);
+            }
+            catch (Exception ex) when (!ReferenceEquals(state, _state) || queryVersion != _queryReadVersion)
+            {
+                throw new OperationCanceledException("Sort request is no longer current.", ex);
+            }
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!ReferenceEquals(state, _state) || queryVersion != _queryReadVersion)
+            {
+                throw new OperationCanceledException("Table changed during sort loading.");
+            }
             await _tablePageDefinitionService.SaveSortAsync(
                 new TableSortSettings
                 {
-                    Route = CurrentTablePage.Route,
+                    Route = definition.Route,
                     FieldKey = null,
                     Direction = null
                 },
                 cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!ReferenceEquals(state, _state) || queryVersion != _queryReadVersion)
+            {
+                throw new OperationCanceledException("Table changed during sort save.");
+            }
+            _lastViewportEnsureStart = -1;
+            _lastViewportEnsureEnd = -1;
             CurrentSortField = null;
             CurrentSortDirection = null;
         }
@@ -573,8 +691,12 @@ namespace CbsContractsDesktopClient.Stores.Table
                 return 0;
             }
 
-            var result = await _rows.LoadMoreAsync(requestedCount);
-            UpdateStateProperties();
+            var rows = _rows;
+            var result = await rows.LoadMoreAsync(requestedCount);
+            if (ReferenceEquals(rows, _rows))
+            {
+                UpdateStateProperties();
+            }
             return result;
         }
 
@@ -698,7 +820,8 @@ namespace CbsContractsDesktopClient.Stores.Table
 
         public async Task RefreshViewportAfterCreateAsync(CancellationToken cancellationToken = default)
         {
-            if (_state is null)
+            var state = _state;
+            if (state is null)
             {
                 throw new InvalidOperationException("Cannot refresh viewport after create because table state is not loaded.");
             }
@@ -712,8 +835,8 @@ namespace CbsContractsDesktopClient.Stores.Table
             var visibleStart = _lastViewportVisibleStart;
             var visibleRowCount = _lastViewportVisibleEnd - visibleStart;
             var shouldExpandVisibleRange = visibleStart == 0
-                && visibleRowCount == _state.Items.ResidentCount
-                && visibleRowCount == _state.Items.TotalCount - 1;
+                && visibleRowCount == state.Items.ResidentCount
+                && visibleRowCount == state.Items.TotalCount - 1;
             var visibleEnd = shouldExpandVisibleRange
                 ? _lastViewportVisibleEnd + 1
                 : _lastViewportVisibleEnd;
@@ -728,16 +851,30 @@ namespace CbsContractsDesktopClient.Stores.Table
                 ? null
                 : TryGetSelectedRowId(SelectedRow);
 
-            await _state.Items.RefreshRangeAsync(
+            await state.Items.RefreshRangeAsync(
                 bufferStart,
                 bufferEnd,
                 cancellationToken);
 
-            var normalizedBufferEnd = Math.Min(_state.Items.TotalCount, Math.Max(bufferStart, bufferEnd));
-            _state.Items.ReleaseOutsideRange(bufferStart, normalizedBufferEnd);
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!ReferenceEquals(state, _state))
+            {
+                throw new OperationCanceledException("Table changed during viewport refresh.");
+            }
+
+            var normalizedBufferEnd = Math.Min(state.Items.TotalCount, Math.Max(bufferStart, bufferEnd));
+            state.Items.ReleaseOutsideRange(bufferStart, normalizedBufferEnd);
             RefreshItemsSnapshot();
             OnPropertyChanged(nameof(Items));
             UpdateStateProperties();
+
+            var currentSelectedId = SelectedRow is null || SelectedRow.IsPlaceholder
+                ? null
+                : TryGetSelectedRowId(SelectedRow);
+            if (currentSelectedId != selectedId)
+            {
+                return;
+            }
 
             TableDataRow? freshSelectedRow = null;
             if (selectedId.HasValue
@@ -831,8 +968,8 @@ namespace CbsContractsDesktopClient.Stores.Table
                 return;
             }
 
-            _lastViewportEnsureStart = visibleStart;
-            _lastViewportEnsureEnd = visibleEnd;
+            var state = _state;
+            var requestVersion = ++_viewportEnsureVersion;
 
             var effectiveBufferRows = Math.Max(Math.Max(1, visibleEnd - visibleStart), retainedBufferRows);
             var keepStart = visibleStart - effectiveBufferRows;
@@ -846,17 +983,27 @@ namespace CbsContractsDesktopClient.Stores.Table
                 try
                 {
                     AppendUiTrace($"STEP VM 02 before-ensure-range visible={visibleStart}..{visibleEnd}");
-                    hasLoadedPages = await _state.Items.EnsureRangeLoadedAsync(visibleStart, visibleEnd, cancellationToken);
+                    hasLoadedPages = await state.Items.EnsureRangeLoadedAsync(visibleStart, visibleEnd, cancellationToken);
                     AppendUiTrace($"STEP VM 03 after-ensure-range visible={visibleStart}..{visibleEnd}");
-                }
-                finally
-                {
-                    if (!cancellationToken.IsCancellationRequested)
+                    cancellationToken.ThrowIfCancellationRequested();
+                    if (ReferenceEquals(state, _state) && requestVersion == _viewportEnsureVersion)
                     {
                         AppendUiTrace($"STEP VM 04 before-release visible={visibleStart}..{visibleEnd}");
-                        hasReleasedRows = _state.Items.ReleaseOutsideRange(keepStart, keepEnd);
+                        hasReleasedRows = state.Items.ReleaseOutsideRange(keepStart, keepEnd);
                         AppendUiTrace($"STEP VM 05 after-release visible={visibleStart}..{visibleEnd}");
+                        _lastViewportEnsureStart = visibleStart;
+                        _lastViewportEnsureEnd = visibleEnd;
                     }
+                }
+                catch
+                {
+                    if (ReferenceEquals(state, _state) && requestVersion == _viewportEnsureVersion)
+                    {
+                        _lastViewportEnsureStart = -1;
+                        _lastViewportEnsureEnd = -1;
+                    }
+
+                    throw;
                 }
             }
             finally
@@ -877,6 +1024,10 @@ namespace CbsContractsDesktopClient.Stores.Table
                 {
                     await RefreshAuditAsync(force: true);
                 }
+                else
+                {
+                    _auditStore?.CancelLoading();
+                }
 
                 return;
             }
@@ -886,15 +1037,17 @@ namespace CbsContractsDesktopClient.Stores.Table
                 return;
             }
 
-            _navigationCts?.Cancel();
-            _navigationCts = new CancellationTokenSource();
-
-            try
+            var route = _shellViewModel.CurrentRoute;
+            if (!string.Equals(_navigationRoute, route, StringComparison.OrdinalIgnoreCase))
             {
-                await NavigateAsync(_shellViewModel.CurrentRoute, _navigationCts.Token);
+                _navigationCts?.Cancel();
             }
-            catch (OperationCanceledException)
+
+            _queryReadVersion++;
+            _viewportEnsureVersion++;
+            if (!_tablePageDefinitionService.TryGetByRoute(route, out _))
             {
+                ApplyPlaceholderForCurrentSelection();
             }
         }
 
@@ -904,6 +1057,8 @@ namespace CbsContractsDesktopClient.Stores.Table
 
             try
             {
+                cancellationToken.ThrowIfCancellationRequested();
+                ErrorMessage = string.Empty;
                 AppendUiTrace($"NAVIGATE ENTER route={route ?? "<null>"} {GetDebugStateSnapshot()}");
 
                 if (!_tablePageDefinitionService.TryGetByRoute(route, out var definition))
@@ -913,34 +1068,20 @@ namespace CbsContractsDesktopClient.Stores.Table
                     return;
                 }
 
-                SectionTitle = definition.Kind == TablePageKind.Reference ? "Справочники" : "База";
-                ContentTitle = definition.EffectiveNavigationDescription;
-                ContentDescription = definition.Description;
-                PlaceholderMessage = string.Empty;
-                CurrentTablePage = definition;
-                CurrentReference = _referenceDefinitionService.TryGetByRoute(route, out var referenceDefinition)
+                var reference = _referenceDefinitionService.TryGetByRoute(route, out var referenceDefinition)
                     ? referenceDefinition
                     : null;
-                HasActiveReference = true;
-                CurrentSortField = definition.InitialSortField ?? "id";
-                CurrentSortDirection = definition.InitialSortDirection ?? DataSortDirection.Ascending;
-                SelectedRow = null;
-                UiTraceLog = string.Empty;
-                _shellViewModel.SetFooterTableStats(string.Empty);
+                var sortField = definition.InitialSortField ?? "id";
+                var sortDirection = definition.InitialSortDirection ?? DataSortDirection.Ascending;
 
-                var initialSorts = CurrentSortField is not null && CurrentSortDirection is DataSortDirection initialDirection
-                    ? new[]
+                var initialSorts = new[]
                     {
                         new DataSortCriterion
                         {
-                            FieldKey = CurrentSortField,
-                            Direction = initialDirection
+                            FieldKey = sortField,
+                            Direction = sortDirection
                         }
-                    }
-                    : Array.Empty<DataSortCriterion>();
-
-                BuildFilters(definition);
-                CurrentFilterOptionsSources = new Dictionary<string, IReadOnlyList<CbsTableFilterOptionDefinition>>(StringComparer.OrdinalIgnoreCase);
+                    };
 
                 var state = new LazyDataViewState<TableDataRow>(
                     _dataQueryService,
@@ -960,7 +1101,28 @@ namespace CbsContractsDesktopClient.Stores.Table
 
                 AppendUiTrace($"STATE CREATED model={definition.Model} {GetDebugStateSnapshot()}");
 
-                AttachRows(state, new CbsVirtualTableRows<TableDataRow>(state.Items));
+                var rows = new CbsVirtualTableRows<TableDataRow>(state.Items);
+                _loadingRows = rows;
+                rows.PropertyChanged += OnLoadingRowsPropertyChanged;
+                await rows.InitializeAsync(cancellationToken);
+                var options = await LoadFilterOptionSourcesAsync(definition, cancellationToken);
+                cancellationToken.ThrowIfCancellationRequested();
+
+                SectionTitle = definition.Kind == TablePageKind.Reference ? "Справочники" : "База";
+                ContentTitle = definition.EffectiveNavigationDescription;
+                ContentDescription = definition.Description;
+                PlaceholderMessage = string.Empty;
+                _auditStore?.SetModel(definition.AuditModel);
+                CurrentTablePage = definition;
+                CurrentReference = reference;
+                HasActiveReference = true;
+                CurrentSortField = sortField;
+                CurrentSortDirection = sortDirection;
+                SelectedRow = null;
+                UiTraceLog = string.Empty;
+                BuildFilters(definition);
+                CurrentFilterOptionsSources = options;
+                AttachRows(state, rows);
                 AppendUiTrace($"NAVIGATE AFTER ATTACH model={definition.Model} {GetDebugStateSnapshot()}");
 
                 OnPropertyChanged(nameof(CurrentColumns));
@@ -978,18 +1140,22 @@ namespace CbsContractsDesktopClient.Stores.Table
                 OnPropertyChanged(nameof(TraceLog));
                 OnPropertyChanged(nameof(CombinedTraceLog));
 
-                await _rows!.InitializeAsync(cancellationToken);
                 AppendUiTrace($"NAVIGATE AFTER INITIALIZE model={definition.Model} {GetDebugStateSnapshot()}");
-                await TryLoadFilterOptionSourcesAsync(definition, cancellationToken);
                 UpdateStateProperties();
 
                 if (_shellViewModel.IsAuditPanelOpen)
                 {
-                    await RefreshAuditAsync(force: true);
+                    _ = RefreshAuditAsync(force: true);
                 }
             }
             finally
             {
+                if (_loadingRows is not null)
+                {
+                    _loadingRows.PropertyChanged -= OnLoadingRowsPropertyChanged;
+                    _loadingRows = null;
+                }
+                UpdateStateProperties();
                 AppendUiTrace($"NAVIGATE EXIT route={route ?? "<null>"} {GetDebugStateSnapshot()}");
                 _navigationGate.Release();
             }
@@ -1089,26 +1255,8 @@ namespace CbsContractsDesktopClient.Stores.Table
             };
         }
 
-        private async Task TryLoadFilterOptionSourcesAsync(TablePageDefinition definition, CancellationToken cancellationToken)
-        {
-            try
-            {
-                await LoadFilterOptionSourcesAsync(definition, cancellationToken);
-                OnPropertyChanged(nameof(CurrentFilterOptionsSources));
-            }
-            catch (OperationCanceledException)
-            {
-                throw;
-            }
-            catch (Exception ex)
-            {
-                AppendUiTrace($"FILTER OPTIONS LOAD FAILED model={definition.Model} error={ex.Message}");
-                CurrentFilterOptionsSources = new Dictionary<string, IReadOnlyList<CbsTableFilterOptionDefinition>>(StringComparer.OrdinalIgnoreCase);
-                OnPropertyChanged(nameof(CurrentFilterOptionsSources));
-            }
-        }
-
-        private async Task LoadFilterOptionSourcesAsync(TablePageDefinition definition, CancellationToken cancellationToken)
+        private async Task<IReadOnlyDictionary<string, IReadOnlyList<CbsTableFilterOptionDefinition>>> LoadFilterOptionSourcesAsync(
+            TablePageDefinition definition, CancellationToken cancellationToken)
         {
             var sourceKeys = definition.Columns
                 .Where(static column =>
@@ -1119,12 +1267,6 @@ namespace CbsContractsDesktopClient.Stores.Table
                 .Distinct(StringComparer.OrdinalIgnoreCase)
                 .ToArray();
 
-            if (sourceKeys.Length == 0)
-            {
-                CurrentFilterOptionsSources = new Dictionary<string, IReadOnlyList<CbsTableFilterOptionDefinition>>(StringComparer.OrdinalIgnoreCase);
-                return;
-            }
-
             var sources = new Dictionary<string, IReadOnlyList<CbsTableFilterOptionDefinition>>(StringComparer.OrdinalIgnoreCase);
 
             foreach (var sourceKey in sourceKeys)
@@ -1132,7 +1274,7 @@ namespace CbsContractsDesktopClient.Stores.Table
                 sources[sourceKey] = await LoadLookupOptionsAsync(sourceKey, cancellationToken);
             }
 
-            CurrentFilterOptionsSources = sources;
+            return sources;
         }
 
         private async Task<IReadOnlyList<CbsTableFilterOptionDefinition>> LoadLookupOptionsAsync(
@@ -1257,8 +1399,23 @@ namespace CbsContractsDesktopClient.Stores.Table
             AppendUiTrace($"DETACH STATE EXIT {GetDebugStateSnapshot()}");
         }
 
+        private void OnLoadingRowsPropertyChanged(object? sender, PropertyChangedEventArgs e)
+        {
+            if (sender is ICbsTableRows<TableDataRow> rows
+                && ReferenceEquals(rows, _loadingRows)
+                && e.PropertyName == nameof(ICbsTableRows<TableDataRow>.IsLoading))
+            {
+                IsLoading = rows.IsLoading || _rows?.IsLoading == true;
+            }
+        }
+
         private void OnItemsPropertyChanged(object? sender, PropertyChangedEventArgs e)
         {
+            if (!ReferenceEquals(sender, _rowsNotifier))
+            {
+                return;
+            }
+
             if (e.PropertyName != nameof(ICbsTableRows<TableDataRow>.IsLoading)
                 && e.PropertyName != nameof(ICbsTableRows<TableDataRow>.ErrorMessage)
                 && e.PropertyName != nameof(ICbsTableRows<TableDataRow>.TotalCount)
@@ -1350,7 +1507,7 @@ namespace CbsContractsDesktopClient.Stores.Table
 
         private void UpdateStateProperties()
         {
-            IsLoading = _rows?.IsLoading == true;
+            IsLoading = _loadingRows?.IsLoading == true || _rows?.IsLoading == true;
             TotalCount = _rows?.TotalCount ?? 0;
             ErrorMessage = string.IsNullOrWhiteSpace(_rows?.ErrorMessage)
                 ? string.Empty
@@ -1364,17 +1521,6 @@ namespace CbsContractsDesktopClient.Stores.Table
             OnPropertyChanged(nameof(LastPageRequestJson));
             OnPropertyChanged(nameof(TraceLog));
             OnPropertyChanged(nameof(CombinedTraceLog));
-            _shellViewModel.SetFooterTableStats(BuildFooterTotalCountValue());
-        }
-
-        private string BuildFooterTotalCountValue()
-        {
-            if (!HasActiveReference)
-            {
-                return string.Empty;
-            }
-
-            return TotalCount.ToString();
         }
 
         private static long? TryGetSelectedRowId(TableDataRow row)
@@ -1490,6 +1636,11 @@ namespace CbsContractsDesktopClient.Stores.Table
 
         private static bool ShouldKeepUiTrace(string message)
         {
+            if (message.StartsWith("TABLE ROW REPAINT", StringComparison.Ordinal))
+            {
+                return false;
+            }
+
             return message.StartsWith("NAVIGATE ", StringComparison.Ordinal)
                 || message.StartsWith("REFERENCE EDIT ", StringComparison.Ordinal)
                 || message.StartsWith("STATE CREATED", StringComparison.Ordinal)

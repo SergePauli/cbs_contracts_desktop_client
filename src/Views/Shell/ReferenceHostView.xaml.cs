@@ -1,4 +1,4 @@
-﻿// Hosts simple reference routes with their own header, table, and detail placeholders.
+// Hosts simple reference routes with their own header, table, and detail placeholders.
 using System;
 using System.Collections.Generic;
 using System.ComponentModel;
@@ -108,19 +108,21 @@ namespace CbsContractsDesktopClient.Views.Shell
         private async Task NavigateToRouteAsync(string? route)
         {
             _routeCts?.Cancel();
-            _routeCts = new CancellationTokenSource();
+            var currentNavigation = new CancellationTokenSource();
+            _routeCts = currentNavigation;
 
             try
             {
                 if (!_tablePageDefinitionService.TryGetByRoute(route, out var definition)
                     || definition.Kind != TablePageKind.Reference)
                 {
-                    await _viewModel.NavigateToRouteAsync(route, _routeCts.Token);
+                    await _viewModel.NavigateToRouteAsync(route, currentNavigation.Token);
                     return;
                 }
 
                 _ = _referenceDefinitionService.TryGetByRoute(route, out _);
-                await _viewModel.NavigateToRouteAsync(definition.Route, _routeCts.Token);
+                await _viewModel.NavigateToRouteAsync(definition.Route, currentNavigation.Token);
+                currentNavigation.Token.ThrowIfCancellationRequested();
                 _optionsRegistry.ReplaceWith(_viewModel.CurrentFilterOptionsSources);
                 AttachCurrentRowsToTableView(definition);
                 ReferenceTableView.ApplyFilterInputs(_viewModel.CurrentFilters);
@@ -128,6 +130,17 @@ namespace CbsContractsDesktopClient.Views.Shell
             }
             catch (OperationCanceledException)
             {
+            }
+            catch (Exception ex)
+            {
+                if (!currentNavigation.IsCancellationRequested)
+                {
+                    if (_viewModel.CurrentTablePage is { } previousDefinition)
+                    {
+                        AttachCurrentRowsToTableView(previousDefinition);
+                    }
+                    _viewModel.ReportReadFailure(ex, _viewModel.Rows);
+                }
             }
         }
 
@@ -202,31 +215,64 @@ namespace CbsContractsDesktopClient.Views.Shell
 
         private async void ResetSortingMenuItem_Click(object sender, RoutedEventArgs e)
         {
-            await _viewModel.ClearSortsAsync();
-            ReferenceTableView.InvalidateRows(new TableRenderRequest(
-                TableRenderReason.SortChanged,
-                ResetScroll: true));
+            var rows = _viewModel.Rows;
+            try
+            {
+                await _viewModel.ClearSortsAsync();
+                ReferenceTableView.InvalidateRows(new TableRenderRequest(
+                    TableRenderReason.SortChanged,
+                    ResetScroll: true));
+            }
+            catch (OperationCanceledException)
+            {
+            }
+            catch (Exception ex)
+            {
+                _viewModel.ReportReadFailure(ex, rows);
+            }
         }
 
         private async void ReferenceTableView_SortRequested(object sender, CbsTableSortRequestedEventArgs e)
         {
-            if (e.Direction.HasValue)
+            var rows = _viewModel.Rows;
+            try
             {
-                await _viewModel.ApplySortAsync(e.FieldKey, e.Direction.Value);
-            }
-            else
-            {
-                await _viewModel.ClearSortsAsync();
-            }
+                if (e.Direction.HasValue)
+                {
+                    await _viewModel.ApplySortAsync(e.FieldKey, e.Direction.Value);
+                }
+                else
+                {
+                    await _viewModel.ClearSortsAsync();
+                }
 
-            ReferenceTableView.InvalidateRows(new TableRenderRequest(
-                TableRenderReason.SortChanged,
-                ResetScroll: true));
+                ReferenceTableView.InvalidateRows(new TableRenderRequest(
+                    TableRenderReason.SortChanged,
+                    ResetScroll: true));
+            }
+            catch (OperationCanceledException)
+            {
+            }
+            catch (Exception ex)
+            {
+                _viewModel.ReportReadFailure(ex, rows);
+            }
         }
 
         private async void ReferenceTableView_LoadMoreRequested(object sender, CbsTableLoadMoreRequestedEventArgs e)
         {
-            await _viewModel.LoadMoreAsync();
+            var rows = _viewModel.Rows;
+            try
+            {
+                await _viewModel.LoadMoreAsync();
+            }
+            catch (OperationCanceledException)
+            {
+            }
+            catch (Exception ex)
+            {
+                _viewModel.ReportReadFailure(ex, rows);
+            }
         }
 
         private void ReferenceTableView_RowSelectionChanged(object sender, CbsTableRowSelectionChangedEventArgs e)
@@ -249,6 +295,7 @@ namespace CbsContractsDesktopClient.Views.Shell
             _filterDebounceCts?.Cancel();
             var cancellationTokenSource = new CancellationTokenSource();
             _filterDebounceCts = cancellationTokenSource;
+            var rows = _viewModel.Rows;
 
             try
             {
@@ -269,6 +316,13 @@ namespace CbsContractsDesktopClient.Views.Shell
             }
             catch (OperationCanceledException)
             {
+            }
+            catch (Exception ex)
+            {
+                if (!cancellationTokenSource.IsCancellationRequested)
+                {
+                    _viewModel.ReportReadFailure(ex, rows);
+                }
             }
         }
 
@@ -292,6 +346,7 @@ namespace CbsContractsDesktopClient.Views.Shell
             _viewportCts?.Cancel();
             var cancellationTokenSource = new CancellationTokenSource();
             _viewportCts = cancellationTokenSource;
+            var rows = _viewModel.Rows;
 
             try
             {
@@ -304,10 +359,18 @@ namespace CbsContractsDesktopClient.Views.Shell
             catch (OperationCanceledException)
             {
             }
+            catch (Exception ex)
+            {
+                if (!cancellationTokenSource.IsCancellationRequested)
+                {
+                    _viewModel.ReportReadFailure(ex, rows);
+                }
+            }
         }
 
         private async Task ResetFiltersAsync()
         {
+            var rows = _viewModel.Rows;
             try
             {
                 var filters = await _viewModel.ResetFiltersAsync();
@@ -316,9 +379,12 @@ namespace CbsContractsDesktopClient.Views.Shell
                     TableRenderReason.FilterChanged,
                     ResetScroll: true));
             }
+            catch (OperationCanceledException)
+            {
+            }
             catch (Exception ex)
             {
-                await ShowErrorDialogAsync("Не удалось сбросить фильтры", ex.Message);
+                _viewModel.ReportReadFailure(ex, rows);
             }
         }
 
@@ -332,6 +398,7 @@ namespace CbsContractsDesktopClient.Views.Shell
                 return;
             }
 
+            var rows = _viewModel.Rows;
             try
             {
                 var filters = await _viewModel.ClearFiltersAsync();
@@ -340,9 +407,12 @@ namespace CbsContractsDesktopClient.Views.Shell
                     TableRenderReason.FilterChanged,
                     ResetScroll: true));
             }
+            catch (OperationCanceledException)
+            {
+            }
             catch (Exception ex)
             {
-                await ShowErrorDialogAsync("Не удалось очистить фильтры", ex.Message);
+                _viewModel.ReportReadFailure(ex, rows);
             }
         }
 
